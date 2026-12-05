@@ -5,7 +5,8 @@ import {
   LogOut, 
   Search, 
   X,
-  UserPlus
+  UserPlus,
+  UserRound
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { useApp } from '../../context/AppContext';
@@ -43,6 +44,7 @@ export const Sidebar = () => {
       ]
     },
     { name: 'Employees', icon: Users, path: '/employees', label: 'قائمة الموظفين' },
+    { name: 'Account', icon: UserRound, path: '/account', label: 'حسابي' },
     ...(user?.role === 'admin' ? [
       { name: 'UserManagement', icon: UserPlus, path: '/users', label: 'إدارة المستخدمين' },
     ] : []),

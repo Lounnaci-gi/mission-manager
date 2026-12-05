@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
+    "migrate:cloudflare": "tsx scripts/migrateLocalDatabaseToD1.ts",
+    "schema:missionpro": "tsx scripts/promoteMissionproSchema.ts",
     "build": "tsc && vite build",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview"
