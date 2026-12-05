@@ -1,0 +1,752 @@
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import Database from 'better-sqlite3';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
+import type { NextFunction, Request, Response } from 'express';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const sessionCookieName = 'mission_manager_session';
+const sessionTtlSeconds = 8 * 60 * 60;
+const sessions = new Map<string, { user: AuthUser; expiresAt: number }>();
+const sessionCookieSecure = process.env.SESSION_COOKIE_SECURE === 'true';
+
+interface AuthUser {
+  id: string;
+  email: string;
+  sectors: string[];
+}
+
+const getSessionToken = (req: Request) =>
+  req.headers.cookie
+    ?.split(';')
+    .map((cookie) => cookie.trim())
+    .find((cookie) => cookie.startsWith(`${sessionCookieName}=`))
+    ?.slice(sessionCookieName.length + 1);
+
+const requireAuth = (req: Request, res: Response, next: NextFunction) => {
+  const token = getSessionToken(req);
+  const session = token ? sessions.get(token) : undefined;
+
+  if (!token || !session || session.expiresAt <= Date.now()) {
+    if (token) sessions.delete(token);
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  res.locals.authUser = session.user;
+  next();
+};
+
+const setSessionCookie = (res: Response, user: AuthUser) => {
+  const token = randomBytes(32).toString('hex');
+  sessions.set(token, { user, expiresAt: Date.now() + sessionTtlSeconds * 1000 });
+  const secure = sessionCookieSecure ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${sessionCookieName}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionTtlSeconds}${secure}`,
+  );
+};
+
+const clearSessionCookie = (res: Response) => {
+  res.setHeader(
+    'Set-Cookie',
+    `${sessionCookieName}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${sessionCookieSecure ? '; Secure' : ''}`,
+  );
+};
+
+const getAuthenticatedUser = (res: Response): AuthUser =>
+  res.locals.authUser as AuthUser;
+
+const getUserSectors = (user: any): string[] => {
+  try {
+    const sectors = JSON.parse(user.sectors || '[]');
+    return Array.isArray(sectors)
+      ? sectors.filter((sector: unknown): sector is string => typeof sector === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+};
+
+async function startServer() {
+
+  const app = express();
+  const PORT = 3001;
+  const HOST = process.env.APP_HOST || '127.0.0.1';
+
+  // Initialize database
+  let db: any;
+  try {
+    db = new Database('data.db');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE,
+        password TEXT,
+        sectors TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS sectors (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT UNIQUE
+      );
+
+      CREATE TABLE IF NOT EXISTS employees (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        position TEXT,
+        sector_id INTEGER,
+        email TEXT,
+        avatar TEXT,
+        address TEXT,
+        gender TEXT,
+        blood_group TEXT,
+        phone TEXT,
+        birth_date TEXT,
+        hire_date TEXT,
+        mission_eligible INTEGER NOT NULL DEFAULT 1,
+        status TEXT DEFAULT 'active',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(sector_id) REFERENCES sectors(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS missions (
+        id TEXT PRIMARY KEY,
+        employee_id TEXT,
+        employee_name TEXT,
+        employee_position TEXT,
+        type TEXT,
+        nature TEXT,
+        locations TEXT,
+        transport_mode TEXT,
+        start_date TEXT,
+        end_date TEXT,
+        is_indefinite INTEGER DEFAULT 0,
+        status TEXT,
+        reference TEXT,
+        notes TEXT,
+        created_at TEXT,
+        FOREIGN KEY(employee_id) REFERENCES employees(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS notifications (
+        id TEXT PRIMARY KEY,
+        user_id TEXT,
+        title TEXT,
+        message TEXT,
+        type TEXT,
+        is_read INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        mission_id TEXT,
+        FOREIGN KEY(user_id) REFERENCES users(id)
+      );
+    `);
+
+    // Migration for existing databases
+    try {
+      db.prepare('ALTER TABLE users ADD COLUMN sectors TEXT').run();
+    } catch (e) {}
+    try {
+      db.prepare('ALTER TABLE missions ADD COLUMN employee_position TEXT').run();
+    } catch (e) {}
+    try {
+      db.prepare('ALTER TABLE missions ADD COLUMN notes TEXT').run();
+    } catch (e) {}
+    try {
+      db.prepare('ALTER TABLE employees ADD COLUMN address TEXT').run();
+    } catch (e) {}
+    try {
+      db.prepare('ALTER TABLE employees ADD COLUMN gender TEXT').run();
+    } catch (e) {}
+    try {
+      db.prepare('ALTER TABLE employees ADD COLUMN blood_group TEXT').run();
+    } catch (e) {}
+    try {
+      db.prepare('ALTER TABLE employees ADD COLUMN phone TEXT').run();
+    } catch (e) {}
+    try {
+      db.prepare('ALTER TABLE employees ADD COLUMN birth_date TEXT').run();
+    } catch (e) {}
+    const sectorColumns = db.prepare('PRAGMA table_info(sectors)').all();
+    if (!sectorColumns.some((column: any) => column.name === 'id')) {
+      db.transaction(() => {
+        db.exec(`
+          CREATE TABLE sectors_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE
+          );
+          INSERT INTO sectors_new (name) SELECT name FROM sectors;
+          DROP TABLE sectors;
+          ALTER TABLE sectors_new RENAME TO sectors;
+        `);
+      })();
+    }
+    const employeeColumns = db.prepare('PRAGMA table_info(employees)').all();
+    if (!employeeColumns.some((column: any) => column.name === 'sector_id')) {
+      db.exec('ALTER TABLE employees ADD COLUMN sector_id INTEGER REFERENCES sectors(id)');
+    }
+    if (!employeeColumns.some((column: any) => column.name === 'hire_date')) {
+      db.exec('ALTER TABLE employees ADD COLUMN hire_date TEXT');
+    }
+    if (!employeeColumns.some((column: any) => column.name === 'mission_eligible')) {
+      db.exec('ALTER TABLE employees ADD COLUMN mission_eligible INTEGER NOT NULL DEFAULT 1');
+    }
+
+    // Migration: Populate sectors and link employees
+    try {
+      // 1. Ensure sectors table is populated
+      const uniqueDepts = db.prepare("SELECT DISTINCT department FROM employees WHERE department IS NOT NULL AND department != ''").all();
+      const insertSector = db.prepare('INSERT OR IGNORE INTO sectors (name) VALUES (?)');
+      uniqueDepts.forEach((d: any) => {
+        if (d.department) insertSector.run(d.department.trim());
+      });
+
+      // 2. Link employees to sectors via sector_id
+      db.prepare(`
+        UPDATE employees 
+        SET sector_id = (SELECT id FROM sectors WHERE name = employees.department)
+        WHERE sector_id IS NULL AND department IS NOT NULL
+      `).run();
+      
+      console.log("Migration: sectors linked to employees successfully");
+    } catch (e) {
+      console.error("Migration error:", e);
+    }
+
+    console.log("Database initialized successfully");
+
+    // Migration: Hash existing plain text passwords
+    const users = db.prepare('SELECT * FROM users').all();
+    users.forEach((user: any) => {
+      if (user.password && !user.password.startsWith('$2a$') && !user.password.startsWith('$2b$')) {
+        const hashedPassword = bcrypt.hashSync(user.password, 10);
+        db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashedPassword, user.id);
+        console.log(`Hashed password for user: ${user.email}`);
+      }
+    });
+    
+    // Give admin user all sectors by default
+    const admin: any = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get('Lounnaci');
+    if (admin && (!admin.sectors || admin.sectors === "" || admin.sectors === "[]")) {
+      const allSectors = db.prepare('SELECT name FROM sectors').all().map((s: any) => s.name);
+      db.prepare('UPDATE users SET sectors = ? WHERE email = ?').run(JSON.stringify(allSectors), admin.email);
+      console.log(`Updated sectors for admin user: ${admin.email}`);
+    }
+
+  } catch (err) {
+    console.error("Database initialization failed:", err);
+  }
+
+  app.use(express.json({ limit: '10mb' }));
+  app.use('/api', (req, res, next) => {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      next();
+      return;
+    }
+
+    const origin = req.get('origin');
+    if (origin) {
+      try {
+        if (new URL(origin).host !== req.get('host')) {
+          res.status(403).json({ error: 'Cross-origin request rejected' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Invalid request origin' });
+        return;
+      }
+    }
+
+    next();
+  });
+
+  const hasRegisteredUsers = () =>
+    Boolean(db.prepare('SELECT 1 FROM users LIMIT 1').get());
+
+  app.get('/api/auth/registration-status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ enabled: !hasRegisteredUsers() });
+  });
+
+  app.get('/api/sectors', (req, res, next) => {
+    if (hasRegisteredUsers()) {
+      requireAuth(req, res, next);
+      return;
+    }
+    next();
+  }, (_req, res) => {
+    try {
+      const sectors = db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((s: any) => s.name);
+      res.json(sectors);
+    } catch (error) {
+      console.error("Error fetching sectors:", error);
+      res.status(500).json({ error: "Failed to fetch sectors" });
+    }
+  });
+
+  // Helper to create notifications
+  const createNotification = (userId: string, title: string, message: string, type: string, missionId?: string) => {
+    const id = randomBytes(16).toString('hex');
+    db.prepare(`
+      INSERT INTO notifications (id, user_id, title, message, type, mission_id)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(id, userId, title, message, type, missionId || null);
+  };
+
+  app.post('/api/auth/register', (req, res) => {
+    const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
+    const password = req.body.password;
+    const requestedSectors = req.body.sectors ?? [];
+
+    if (!email || typeof password !== 'string' || !password || Buffer.byteLength(password, 'utf8') > 72) {
+      res.status(400).json({ error: 'Invalid registration data' });
+      return;
+    }
+    if (!Array.isArray(requestedSectors) || requestedSectors.some((sector: unknown) => typeof sector !== 'string')) {
+      res.status(400).json({ error: 'Invalid sector selection' });
+      return;
+    }
+
+    const availableSectors = new Set(
+      db.prepare('SELECT name FROM sectors').all().map((sector: any) => sector.name),
+    );
+    if (requestedSectors.some((sector: string) => !availableSectors.has(sector))) {
+      res.status(400).json({ error: 'Invalid sector selection' });
+      return;
+    }
+
+    const id = randomBytes(16).toString('hex');
+    const sectors = [...new Set(requestedSectors as string[])];
+    const hashedPassword = bcrypt.hashSync(password, 12);
+
+    try {
+      const createFirstUser = db.transaction(() => {
+        if (hasRegisteredUsers()) return null;
+        db.prepare('INSERT INTO users (id, email, password, sectors) VALUES (?, ?, ?, ?)')
+          .run(id, email, hashedPassword, JSON.stringify(sectors));
+        return { id, email, sectors };
+      });
+      const user = createFirstUser.immediate();
+
+      if (!user) {
+        res.status(403).json({ error: 'Registration is closed' });
+        return;
+      }
+
+      setSessionCookie(res, user);
+      res.status(201).json(user);
+    } catch (error: any) {
+      if (error.message.includes('UNIQUE constraint failed')) {
+        res.status(400).json({ error: 'Username already exists' });
+        return;
+      }
+      console.error('Registration failed:', error);
+      res.status(500).json({ error: 'Registration failed' });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
+    const password = req.body.password;
+    const user: any = email
+      ? db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get(email)
+      : undefined;
+
+    if (user && typeof password === 'string' && bcrypt.compareSync(password, user.password)) {
+      const authenticatedUser: AuthUser = {
+        id: user.id,
+        email: user.email,
+        sectors: getUserSectors(user),
+      };
+      setSessionCookie(res, authenticatedUser);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(authenticatedUser);
+      return;
+    }
+
+    res.status(401).json({ error: 'Invalid credentials' });
+  });
+
+  app.get('/api/auth/me', requireAuth, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getAuthenticatedUser(res));
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = getSessionToken(req);
+    if (token) sessions.delete(token);
+    clearSessionCookie(res);
+    res.json({ success: true });
+  });
+
+  app.get('/api/security-health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      mode: process.env.NODE_ENV === 'production' ? 'production' : 'development',
+      host: HOST,
+    });
+  });
+
+  app.use('/api', requireAuth);
+
+  const canAccessEmployee = (employeeId: string, user: AuthUser) => {
+    const employee = db.prepare(`
+      SELECT s.name AS department
+      FROM employees e
+      JOIN sectors s ON e.sector_id = s.id
+      WHERE e.id = ?
+    `).get(employeeId);
+    return Boolean(employee && user.sectors.includes(employee.department));
+  };
+
+  // --- Employee Routes ---
+  app.get('/api/employees', (req, res) => {
+    const sectors = getAuthenticatedUser(res).sectors;
+    if (sectors.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    const placeholders = sectors.map(() => '?').join(', ');
+    const employees = db.prepare(`
+      SELECT e.*, s.name as department, e.blood_group AS bloodGroup, e.birth_date AS birthDate, e.hire_date AS hireDate,
+        COALESCE(e.mission_eligible, 1) AS missionEligible
+      FROM employees e
+      LEFT JOIN sectors s ON e.sector_id = s.id
+      WHERE s.name IN (${placeholders})
+      ORDER BY e.created_at DESC
+    `).all(...sectors).map((employee: any) => ({
+      ...employee,
+      missionEligible: employee.missionEligible !== 0
+    }));
+    res.json(employees);
+  });
+
+  app.post('/api/employees', (req, res) => {
+    const { id, name, position, department, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible } = req.body;
+
+    const user = getAuthenticatedUser(res);
+    const sector = typeof department === 'string'
+      ? db.prepare('SELECT id FROM sectors WHERE name = ?').get(department)
+      : undefined;
+    if (!sector || !user.sectors.includes(department)) {
+      res.status(403).json({ error: 'You do not have access to this sector' });
+      return;
+    }
+
+    db.prepare(`
+      INSERT INTO employees (id, name, position, sector_id, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, mission_eligible) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, name, position, sector.id, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible === false ? 0 : 1);
+    res.json({ id, name });
+  });
+
+  app.put('/api/employees/:id', (req, res) => {
+    const { name, position, department, email, status, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible } = req.body;
+
+    const user = getAuthenticatedUser(res);
+    if (!canAccessEmployee(req.params.id, user)) {
+      res.status(404).json({ error: 'Employee not found' });
+      return;
+    }
+
+    const sector = typeof department === 'string'
+      ? db.prepare('SELECT id FROM sectors WHERE name = ?').get(department)
+      : undefined;
+    if (!sector || !user.sectors.includes(department)) {
+      res.status(403).json({ error: 'You do not have access to this sector' });
+      return;
+    }
+
+    db.prepare(`
+      UPDATE employees 
+      SET name = ?, position = ?, sector_id = ?, email = ?, status = ?, avatar = ?, 
+          address = ?, gender = ?, blood_group = ?, phone = ?, birth_date = ?, hire_date = ?, mission_eligible = ? 
+      WHERE id = ?
+    `).run(name, position, sector.id, email, status, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible === false ? 0 : 1, req.params.id);
+    res.json({ success: true });
+  });
+
+  app.delete('/api/employees/:id', (req, res) => {
+    if (!canAccessEmployee(req.params.id, getAuthenticatedUser(res))) {
+      res.status(404).json({ error: 'Employee not found' });
+      return;
+    }
+    db.prepare('DELETE FROM employees WHERE id = ?').run(req.params.id);
+    res.json({ success: true });
+  });
+
+  // --- Mission Routes ---
+  app.get('/api/missions', (req, res) => {
+    const sectors = getAuthenticatedUser(res).sectors;
+    if (sectors.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    const placeholders = sectors.map(() => '?').join(', ');
+    const missions = db.prepare(`
+      SELECT m.*
+      FROM missions m
+      JOIN employees e ON e.id = m.employee_id
+      JOIN sectors s ON s.id = e.sector_id
+      WHERE s.name IN (${placeholders})
+      ORDER BY m.created_at DESC
+    `).all(...sectors).map((m: any) => ({
+      ...m,
+      employeeId: m.employee_id,
+      employeeName: m.employee_name,
+      employeePosition: m.employee_position,
+      transportMode: m.transport_mode,
+      startDate: m.start_date,
+      endDate: m.end_date,
+      locations: JSON.parse(m.locations || '[]'),
+      isIndefinite: !!m.is_indefinite,
+      notes: m.notes,
+      createdAt: m.created_at
+    }));
+    res.json(missions);
+  });
+
+  app.post('/api/missions', (req, res) => {
+    const { id, employeeId, employeeName, employeePosition, type, nature, locations, transportMode, startDate, endDate, isIndefinite, status, reference, notes, createdAt } = req.body;
+    const user = getAuthenticatedUser(res);
+    const isValidDate = (value: unknown): value is string => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+      const date = new Date(`${value}T00:00:00.000Z`);
+      return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+    };
+
+    if (
+      !['monthly', 'special'].includes(type) ||
+      !isValidDate(startDate) ||
+      (!isIndefinite && !isValidDate(endDate)) ||
+      (!isIndefinite && startDate > endDate)
+    ) {
+      return res.status(400).json({ error: 'بيانات نوع المهمة أو تواريخها غير صالحة.' });
+    }
+
+    const createMission = db.transaction(() => {
+      const employee = db.prepare(`
+        SELECT COALESCE(e.mission_eligible, 1) AS missionEligible, s.name AS department
+        FROM employees e
+        LEFT JOIN sectors s ON e.sector_id = s.id
+        WHERE e.id = ?
+      `).get(employeeId);
+      if (!employee) return { status: 404, error: 'الموظف غير موجود.' };
+      if (!user.sectors.includes(employee.department)) {
+        return { status: 403, error: 'You do not have access to this employee' };
+      }
+      if (employee.missionEligible === 0) {
+        return { status: 403, error: 'هذا الموظف غير مؤهل لاستلام مهمة.' };
+      }
+
+      const overlappingMission = db.prepare(`
+        SELECT reference, employee_name
+        FROM missions
+        WHERE type = ?
+          AND employee_id = ?
+          AND start_date <= ?
+          AND CASE
+            WHEN is_indefinite = 1 THEN '9999-12-31'
+            ELSE COALESCE(NULLIF(end_date, ''), '9999-12-31')
+          END >= ?
+        LIMIT 1
+      `).get(type, employeeId, isIndefinite ? '9999-12-31' : endDate, startDate);
+
+      if (overlappingMission) {
+        return {
+          status: 409,
+          error: `لا يمكن للموظف نفسه الحصول على مهمتين من النوع نفسه خلال فترات متداخلة: ${overlappingMission.employee_name} (${overlappingMission.reference}).`,
+        };
+      }
+
+      db.prepare(`
+        INSERT INTO missions (id, employee_id, employee_name, employee_position, type, nature, locations, transport_mode, start_date, end_date, is_indefinite, status, reference, notes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, employeeId, employeeName, employeePosition, type, nature, JSON.stringify(locations), transportMode, startDate, endDate, isIndefinite ? 1 : 0, status, reference, notes, createdAt);
+
+      return null;
+    }).immediate();
+
+    if (createMission) {
+      res.status(createMission.status).json({ error: createMission.error });
+      return;
+    }
+    
+    createNotification(user.id, 'مهمة جديدة', `تم تعيين مهمة جديدة لـ ${employeeName}`, 'system', id);
+    res.json({ id });
+  });
+
+  app.put('/api/missions/:id', (req, res) => {
+    const { status, notes } = req.body;
+    const user = getAuthenticatedUser(res);
+    const mission: any = db.prepare(`
+      SELECT m.*
+      FROM missions m
+      JOIN employees e ON e.id = m.employee_id
+      JOIN sectors s ON s.id = e.sector_id
+      WHERE m.id = ? AND s.name IN (${user.sectors.map(() => '?').join(', ') || "''"})
+    `).get(req.params.id, ...user.sectors);
+
+    if (!mission) {
+      res.status(404).json({ error: 'Mission not found' });
+      return;
+    }
+    
+    if (status) {
+      db.prepare('UPDATE missions SET status = ? WHERE id = ?').run(status, req.params.id);
+    }
+    
+    if (notes !== undefined) {
+      db.prepare('UPDATE missions SET notes = ? WHERE id = ?').run(notes, req.params.id);
+    }
+    
+    if (status && mission.status !== status) {
+      createNotification(user.id, 'تغيير حالة المهمة', `تغيرت حالة المهمة ${mission.reference} إلى ${status}`, 'status_change', req.params.id);
+    }
+    
+    res.json({ success: true });
+  });
+
+  app.delete('/api/missions/:id', (req, res) => {
+    const user = getAuthenticatedUser(res);
+    const mission = db.prepare(`
+      SELECT m.id
+      FROM missions m
+      JOIN employees e ON e.id = m.employee_id
+      JOIN sectors s ON s.id = e.sector_id
+      WHERE m.id = ? AND s.name IN (${user.sectors.map(() => '?').join(', ') || "''"})
+    `).get(req.params.id, ...user.sectors);
+    if (!mission) {
+      res.status(404).json({ error: 'Mission not found' });
+      return;
+    }
+    db.prepare('DELETE FROM missions WHERE id = ?').run(req.params.id);
+    res.json({ success: true });
+  });
+
+  // --- Notification Routes ---
+  app.get('/api/notifications/:userId', (req, res) => {
+    const user = getAuthenticatedUser(res);
+    if (req.params.userId !== user.id) {
+      res.status(404).json({ error: 'Notifications not found' });
+      return;
+    }
+
+    const notifications = db.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC').all(user.id).map((n: any) => ({
+      ...n,
+      userId: n.user_id,
+      isRead: !!n.is_read,
+      createdAt: n.created_at,
+      missionId: n.mission_id
+    }));
+    res.json(notifications);
+  });
+
+  app.put('/api/notifications/:id/read', (req, res) => {
+    const user = getAuthenticatedUser(res);
+    const result = db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').run(req.params.id, user.id);
+    if (result.changes === 0) {
+      res.status(404).json({ error: 'Notification not found' });
+      return;
+    }
+    res.json({ success: true });
+  });
+
+  app.post('/api/notifications/mark-all-read', (req, res) => {
+    const user = getAuthenticatedUser(res);
+    db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(user.id);
+    res.json({ success: true });
+  });
+
+  app.delete('/api/notifications/:userId', (req, res) => {
+    const user = getAuthenticatedUser(res);
+    if (req.params.userId !== user.id) {
+      res.status(404).json({ error: 'Notifications not found' });
+      return;
+    }
+    db.prepare('DELETE FROM notifications WHERE user_id = ?').run(user.id);
+    res.json({ success: true });
+  });
+
+  // Check for upcoming deadlines and notify
+  app.post('/api/notifications/check-deadlines', (req, res) => {
+    const user = getAuthenticatedUser(res);
+    const sectors = user.sectors;
+    if (sectors.length === 0) {
+      res.json({ success: true });
+      return;
+    }
+    const placeholders = sectors.map(() => '?').join(', ');
+    const missions = db.prepare(`
+      SELECT m.*
+      FROM missions m
+      JOIN employees e ON e.id = m.employee_id
+      JOIN sectors s ON s.id = e.sector_id
+      WHERE m.status IN ('planned', 'active')
+        AND m.end_date IS NOT NULL
+        AND m.is_indefinite = 0
+        AND s.name IN (${placeholders})
+    `).all(...sectors);
+    const today = new Date();
+    const twoDaysFromNow = new Date();
+    twoDaysFromNow.setDate(today.getDate() + 2);
+
+    missions.forEach((m: any) => {
+      const endDate = new Date(m.end_date);
+      if (endDate <= twoDaysFromNow && endDate >= today) {
+        // Check if notification already exists for this mission and deadline
+        const existing = db.prepare("SELECT * FROM notifications WHERE mission_id = ? AND type = 'deadline' AND user_id = ?").get(m.id, user.id);
+        if (!existing) {
+          createNotification(user.id, 'اقتراب موعد التسليم', `المهمة ${m.reference} ستنتهي قريباً (${m.end_date})`, 'deadline', m.id);
+        }
+      }
+    });
+
+    res.json({ success: true });
+  });
+
+  app.use((req, res, next) => {
+    const requestedFile = req.path.toLowerCase().split('/').pop() || '';
+    if (/^data\.db(?:-(?:journal|wal|shm))?$/.test(requestedFile)) {
+      res.sendStatus(404);
+      return;
+    }
+    next();
+  });
+
+  console.log("Setting up Vite middleware...");
+  // Vite middleware for development
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        fs: { deny: ['**/data.db', '**/data.db-*'] },
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+    console.log("Vite middleware attached");
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*all', (req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, HOST, () => {
+    console.log(`Server is initializing...`);
+    console.log(`Server running on http://${HOST}:${PORT}`);
+    console.log(`Node Environment: ${process.env.NODE_ENV}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+});

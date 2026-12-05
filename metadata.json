@@ -1,0 +1,6 @@
+{
+  "name": "نظام إدارة المهمات - Mission Manager",
+  "description": "تطبيق متطور لإدارة مهمات الموظفين، تعيين المهام، وتوليد بطاقات المهمات مع رموز QR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

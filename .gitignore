@@ -1,0 +1,30 @@
+# Dependencies
+/node_modules/
+
+# Build and tooling output
+/build/
+/dist/
+/coverage/
+/.vite/
+/.eslintcache
+*.tsbuildinfo
+
+# Local secrets
+.env*
+!.env.example
+
+# Local application data
+
+# Logs and temporary files
+*.log
+*.tmp
+*.swp
+*.swo
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE metadata
+.idea/
