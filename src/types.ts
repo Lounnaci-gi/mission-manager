@@ -34,6 +34,7 @@ export interface Mission {
   employeeId: string;
   employeeName: string;
   employeePosition: string;
+  employeeDepartment?: string;
   type: 'monthly' | 'special';
   nature: string;
   locations: string[];

@@ -442,9 +442,7 @@ export const MissionsPage = () => {
   return (
     <div className="flex-1 flex flex-col p-8 overflow-y-auto no-scrollbar">
       {printingMission && (
-        <div className="fixed inset-0 z-[300] bg-white pointer-events-none">
-          <MissionA4 mission={printingMission} />
-        </div>
+        <MissionA4 mission={printingMission} />
       )}
 
       <header className="flex flex-col md:flex-row justify-between items-start md:items-end gap-6 mb-10">

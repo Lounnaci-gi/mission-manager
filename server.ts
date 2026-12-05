@@ -490,7 +490,7 @@ async function startServer() {
 
     const placeholders = sectors.map(() => '?').join(', ');
     const missions = db.prepare(`
-      SELECT m.*
+      SELECT m.*, s.name AS employee_department
       FROM missions m
       JOIN employees e ON e.id = m.employee_id
       JOIN sectors s ON s.id = e.sector_id
@@ -501,6 +501,7 @@ async function startServer() {
       employeeId: m.employee_id,
       employeeName: m.employee_name,
       employeePosition: m.employee_position,
+      employeeDepartment: m.employee_department,
       transportMode: m.transport_mode,
       startDate: m.start_date,
       endDate: m.end_date,
