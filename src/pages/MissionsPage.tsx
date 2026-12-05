@@ -387,7 +387,11 @@ export const MissionsPage = () => {
         if (!response.ok) {
           throw new Error('Failed to create mission');
         }
-        createdMissions.push(newMission);
+        const savedMission = await response.json() as { id?: string };
+        if (typeof savedMission.id !== 'string' || !savedMission.id) {
+          throw new Error('The server did not return the saved mission ID');
+        }
+        createdMissions.push({ ...newMission, id: savedMission.id });
       }
       refreshData();
       setSelectedEmployees([]);

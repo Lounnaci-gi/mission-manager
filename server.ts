@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { createServerDatabase } from './serverDatabase';
 
 try {
@@ -17,6 +18,14 @@ const sessionCookieName = 'mission_manager_session';
 const sessionTtlSeconds = 8 * 60 * 60;
 const sessions = new Map<string, { user: AuthUser; expiresAt: number }>();
 const sessionCookieSecure = process.env.SESSION_COOKIE_SECURE === 'true';
+const missionStatuses = ['planned', 'active', 'completed', 'cancelled'] as const;
+const loginRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  handler: (_req, res) => res.status(429).json({ error: 'Too many login attempts. Please try again later.' }),
+});
 
 interface AuthUser {
   id: string;
@@ -88,10 +97,11 @@ const getUserSectors = (user: any): string[] => {
 async function startServer() {
 
   const app = express();
-  const PORT = 3001;
+  const PORT = Number(process.env.PORT) || 3001;
   const HOST = process.env.APP_HOST || '127.0.0.1';
 
   const db = await createServerDatabase();
+  await db.get('SELECT 1 AS connected');
   console.log(`Using Cloudflare D1 database (${process.env.D1_DATABASE_NAME || 'missionpro'})`);
 
   try {
@@ -113,7 +123,10 @@ async function startServer() {
     ]) {
       try {
         await db.run(migration);
-      } catch {}
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/duplicate column name/i.test(message)) throw error;
+      }
     }
 
     const existingAdmins: any[] = await db.all("SELECT id FROM users WHERE role = 'admin' ORDER BY created_at ASC, rowid ASC");
@@ -469,7 +482,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/auth/login', async (req, res) => {
+  app.post('/api/auth/login', loginRateLimit, async (req, res) => {
     const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
     const password = req.body.password;
     const user: any = email
@@ -604,17 +617,25 @@ async function startServer() {
   });
 
   app.post('/api/employees', async (req, res) => {
-    const { id, name, position, department, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible } = req.body;
+    const body = req.body;
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const position = typeof body?.position === 'string' ? body.position.trim() : '';
+    const department = typeof body?.department === 'string' ? body.department.trim() : '';
+    if (!name || name.length > 200 || !position || position.length > 200 || !department || department.length > 128) {
+      res.status(400).json({ error: 'Invalid employee data' });
+      return;
+    }
+
+    const { email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible } = body;
 
     const user = getAuthenticatedUser(res);
-    const sector: any = typeof department === 'string'
-      ? await db.prepare('SELECT id FROM sectors WHERE name = ?').get(department)
-      : undefined;
+    const sector: any = await db.prepare('SELECT id FROM sectors WHERE name = ?').get(department);
     if (!sector || !user.sectors.includes(department)) {
       res.status(403).json({ error: 'You do not have access to this sector' });
       return;
     }
 
+    const id = randomBytes(16).toString('hex');
     await db.prepare(`
       INSERT INTO employees (id, name, position, sector_id, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, mission_eligible) 
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -691,7 +712,8 @@ async function startServer() {
   });
 
   app.post('/api/missions', async (req, res) => {
-    const { id, employeeId, employeeName, employeePosition, type, nature, locations, transportMode, startDate, endDate, isIndefinite, status, reference, notes, createdAt } = req.body;
+    const body = req.body;
+    const { employeeId, type, nature, locations, transportMode, startDate, endDate, isIndefinite, status, reference, notes, createdAt } = body || {};
     const user = getAuthenticatedUser(res);
     const isValidDate = (value: unknown): value is string => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -700,7 +722,11 @@ async function startServer() {
     };
 
     if (
-      !['monthly', 'special'].includes(type) ||
+      (typeof type !== 'string' || !['monthly', 'special'].includes(type)) ||
+      typeof employeeId !== 'string' || !employeeId ||
+      !Array.isArray(locations) || !locations.every((location: unknown) => typeof location === 'string') ||
+      (isIndefinite !== undefined && typeof isIndefinite !== 'boolean') ||
+      (status !== undefined && (typeof status !== 'string' || !missionStatuses.includes(status as typeof missionStatuses[number]))) ||
       !isValidDate(startDate) ||
       (!isIndefinite && !isValidDate(endDate)) ||
       (!isIndefinite && startDate > endDate)
@@ -709,7 +735,7 @@ async function startServer() {
     }
 
     const employee: any = await db.prepare(`
-        SELECT COALESCE(e.mission_eligible, 1) AS missionEligible, s.name AS department
+      SELECT e.name, e.position, COALESCE(e.mission_eligible, 1) AS missionEligible, s.name AS department
         FROM employees e
         LEFT JOIN sectors s ON e.sector_id = s.id
         WHERE e.id = ?
@@ -747,6 +773,7 @@ async function startServer() {
       return;
     }
 
+    const missionId = randomBytes(16).toString('hex');
     const created = await db.prepare(`
       INSERT INTO missions (id, employee_id, employee_name, employee_position, type, nature, locations, transport_mode, start_date, end_date, is_indefinite, status, reference, notes, created_at)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
@@ -757,8 +784,8 @@ async function startServer() {
                    ELSE COALESCE(NULLIF(end_date, ''), '9999-12-31') END >= ?
       )
     `).run(
-      id, employeeId, employeeName, employeePosition, type, nature, JSON.stringify(locations), transportMode,
-      startDate, endDate, isIndefinite ? 1 : 0, status, reference, notes, createdAt,
+      missionId, employeeId, employee.name, employee.position, type, nature, JSON.stringify(locations), transportMode,
+      startDate, endDate, isIndefinite ? 1 : 0, status || 'planned', reference, notes, createdAt || new Date().toISOString(),
       type, employeeId, isIndefinite ? '9999-12-31' : endDate, startDate,
     );
 
@@ -767,12 +794,21 @@ async function startServer() {
       return;
     }
     
-    await createNotification(user.id, 'مهمة جديدة', `تم تعيين مهمة جديدة لـ ${employeeName}`, 'system', id);
-    res.json({ id });
+    await createNotification(user.id, 'مهمة جديدة', `تم تعيين مهمة جديدة لـ ${employee.name}`, 'system', missionId);
+    res.json({ id: missionId });
   });
 
   app.put('/api/missions/:id', async (req, res) => {
-    const { status, notes } = req.body;
+    const body = req.body || {};
+    const { status, notes } = body;
+    if (
+      (status !== undefined && (typeof status !== 'string' || !missionStatuses.includes(status as typeof missionStatuses[number]))) ||
+      (notes !== undefined && (typeof notes !== 'string' || notes.length > 10000)) ||
+      (status === undefined && notes === undefined)
+    ) {
+      res.status(400).json({ error: 'Invalid mission update' });
+      return;
+    }
     const user = getAuthenticatedUser(res);
     const mission: any = await db.prepare(`
       SELECT m.*
@@ -898,6 +934,23 @@ async function startServer() {
     }
 
     res.json({ success: true });
+  });
+
+  app.use('/api', (error: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(error);
+      return;
+    }
+    const status = typeof error === 'object' && error !== null && 'status' in error
+      && typeof error.status === 'number' && error.status >= 400 && error.status < 500
+      ? error.status
+      : 500;
+    if (status >= 500) {
+      console.error(`API request failed (${req.method} ${req.path}):`, error instanceof Error ? error.stack : 'Unknown error');
+    } else {
+      console.warn(`Rejected API request (${req.method} ${req.path}, ${status})`);
+    }
+    res.status(status).json({ error: status === 400 ? 'Invalid request body' : 'Internal server error' });
   });
 
   app.use((req, res, next) => {

@@ -50,7 +50,10 @@ const ensureSchema = async (database: ServerDatabase) => {
   ]) {
     try {
       await database.run(migration);
-    } catch {}
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/duplicate column name/i.test(message)) throw error;
+    }
   }
 
   const sectorColumns = await database.all<{ name: string }>('PRAGMA table_info(sectors)');

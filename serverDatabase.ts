@@ -57,6 +57,119 @@ const normalizeParameters = (params: SqlParameters) => params.map((value) => {
   return value;
 });
 
+export const splitSqlStatements = (sql: string) => {
+  const statements: string[] = [];
+  let current = '';
+  let token = '';
+  let state: 'normal' | 'single' | 'double' | 'backtick' | 'bracket' | 'line-comment' | 'block-comment' = 'normal';
+  let statementTokens: string[] = [];
+  let isTrigger = false;
+  let triggerDepth = 0;
+  let caseDepth = 0;
+
+  const flushToken = () => {
+    if (!token) return;
+    const word = token.toLowerCase();
+    statementTokens.push(word);
+    if (statementTokens[0] === 'create' && (
+      statementTokens[1] === 'trigger'
+      || (['temp', 'temporary'].includes(statementTokens[1]) && statementTokens[2] === 'trigger')
+    )) {
+      isTrigger = true;
+    }
+    if (isTrigger) {
+      if (word === 'begin') triggerDepth += 1;
+      else if (word === 'case') caseDepth += 1;
+      else if (word === 'end' && caseDepth > 0) caseDepth -= 1;
+      else if (word === 'end' && triggerDepth > 0) triggerDepth -= 1;
+    }
+    token = '';
+  };
+
+  for (let index = 0; index < sql.length; index += 1) {
+    const character = sql[index];
+    const next = sql[index + 1];
+
+    if (state === 'line-comment') {
+      current += character;
+      if (character === '\n') state = 'normal';
+      continue;
+    }
+    if (state === 'block-comment') {
+      current += character;
+      if (character === '*' && next === '/') {
+        current += next;
+        index += 1;
+        state = 'normal';
+      }
+      continue;
+    }
+    if (state === 'single' || state === 'double' || state === 'backtick') {
+      current += character;
+      const delimiter = state === 'single' ? "'" : state === 'double' ? '"' : '`';
+      if (character === delimiter && next === delimiter) {
+        current += next;
+        index += 1;
+      } else if (character === delimiter) {
+        state = 'normal';
+      }
+      continue;
+    }
+    if (state === 'bracket') {
+      current += character;
+      if (character === ']' && next === ']') {
+        current += next;
+        index += 1;
+      } else if (character === ']') {
+        state = 'normal';
+      }
+      continue;
+    }
+
+    if (character === '-' && next === '-') {
+      flushToken();
+      current += character + next;
+      index += 1;
+      state = 'line-comment';
+      continue;
+    }
+    if (character === '/' && next === '*') {
+      flushToken();
+      current += character + next;
+      index += 1;
+      state = 'block-comment';
+      continue;
+    }
+    if (character === "'" || character === '"' || character === '`' || character === '[') {
+      flushToken();
+      current += character;
+      state = character === "'" ? 'single' : character === '"' ? 'double' : character === '`' ? 'backtick' : 'bracket';
+      continue;
+    }
+    if (/[a-zA-Z0-9_]/.test(character)) {
+      token += character;
+      current += character;
+      continue;
+    }
+
+    flushToken();
+    if (character === ';' && (!isTrigger || triggerDepth === 0)) {
+      if (current.trim()) statements.push(current.trim());
+      current = '';
+      statementTokens = [];
+      isTrigger = false;
+      triggerDepth = 0;
+      caseDepth = 0;
+      continue;
+    }
+    current += character;
+  }
+
+  flushToken();
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+};
+
 const namespaceD1Tables = (sql: string, tablePrefix: string) => {
   if (!tablePrefix) return sql;
 
@@ -108,7 +221,7 @@ class CloudflareD1RestDatabase implements ServerDatabase {
   }
 
   async exec(sql: string) {
-    for (const statement of sql.split(';').map((part) => part.trim()).filter(Boolean)) {
+    for (const statement of splitSqlStatements(sql)) {
       await this.request({ sql: statement });
     }
   }

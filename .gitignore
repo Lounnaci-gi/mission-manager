@@ -14,7 +14,7 @@
 !.env.example
 
 # Local application data
-
+/data.db*
 
 # Logs and temporary files
 *.log

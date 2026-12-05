@@ -1,37 +1,23 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Mission Manager
 
-# Run and deploy your AI Studio app
+Application de gestion des employés, secteurs et missions. Toutes les données de l’application sont stockées dans Cloudflare D1.
 
-This contains everything you need to run your app locally.
+## Démarrage
 
-View your app in AI Studio: https://ai.studio/apps/7420e9e1-8e8e-4e02-986f-12378a5d76f2
+Prérequis: Node.js.
 
-## Run Locally
+1. Installer les dépendances avec `npm install`.
+2. Créer `.env.local` à partir de [.env.example](.env.example) et renseigner les identifiants Cloudflare.
+3. Démarrer avec `npm run dev`, puis ouvrir `http://127.0.0.1:3001`.
 
-**Prerequisites:**  Node.js
+Les variables `CLOUDFLARE_ACCOUNT_ID` et `CLOUDFLARE_API_TOKEN` sont obligatoires. Le serveur utilise `missionpro` par défaut; `D1_DATABASE_NAME` permet de choisir une autre base, et `D1_DATABASE_ID` permet d’éviter la recherche par nom. Il n’y a pas de repli local: le serveur s’arrête si D1 n’est pas accessible.
 
+## Import ponctuel
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+`npm run migrate:cloudflare` affiche un aperçu de l’import depuis le fichier local `data.db`. Pour importer, exécuter `npm run migrate:cloudflare -- --apply`. La base locale n’est pas modifiée. Ne pas utiliser `--resume` sans vérifier les données déjà présentes dans D1.
 
-On Windows, double-click `start.bat` to build the production app, start it on this computer only, and automatically open http://localhost:3001 in your default browser. If an unrecognized server is already using port 3001, close it before starting the app.
+`npm run schema:missionpro` vérifie le schéma D1; l’option `-- --apply` applique la promotion si les anciennes tables incompatibles sont vides et que les sauvegardes attendues sont présentes.
 
-For development, run `npm run dev`; the server also binds to the local computer by default.
+## Sécurité du dépôt
 
-## Cloudflare D1
-
-The server can use the Cloudflare D1 database `missionpro` through the D1 REST API. Add these values to the ignored `.env.local` file to enable it:
-
-- `CLOUDFLARE_ACCOUNT_ID`
-- `CLOUDFLARE_API_TOKEN` with D1 read/write permissions
-
-The server looks up `missionpro` by name by default. Set `D1_DATABASE_NAME` to use another database name, or optionally set `D1_DATABASE_ID` to bypass the lookup. `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` are required; the server stops with a clear error if they are missing. There is no local SQLite fallback.
-
-The one-time import utility can preview or copy data from the existing `data.db`; it does not modify that file. A populated D1 database is not overwritten. The application itself reads and writes only Cloudflare D1.
-
-If `missionpro` already has an incompatible `employees` schema, run `npm run schema:missionpro` to preview a safe promotion from the `mm_*` tables. Add `-- --apply` only after reviewing the preview. The migration archives the empty legacy employee and mission tables, promotes the application schema to the standard table names, and keeps the `mm_*` tables as rollback copies.
+Les secrets locaux sont dans `.env.local`, ignoré par Git. `data.db` est également ignoré et ne doit pas être ajouté au dépôt. S’il a déjà été poussé dans un dépôt public, son retrait du prochain commit ne purge pas son historique: rendre le dépôt privé ou réécrire l’historique, puis renouveler les mots de passe concernés.
