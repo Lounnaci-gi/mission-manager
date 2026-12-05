@@ -1,5 +1,3 @@
-import Database from 'better-sqlite3';
-
 type SqlValue = string | number | boolean | null | undefined;
 type SqlParameters = SqlValue[];
 
@@ -36,7 +34,7 @@ interface D1DatabaseListResponse {
 }
 
 export interface ServerDatabase {
-  readonly mode: 'sqlite' | 'cloudflare-d1';
+  readonly mode: 'cloudflare-d1';
   prepare(sql: string): {
     get<T>(...params: SqlParameters): Promise<T | undefined>;
     all<T>(...params: SqlParameters): Promise<T[]>;
@@ -69,48 +67,6 @@ const namespaceD1Tables = (sql: string, tablePrefix: string) => {
     .replace(new RegExp(`\\b(TABLE\\s+(?:(?:IF\\s+(?:NOT\\s+)?EXISTS)\\s+)?)${appTables}\\b`, 'gi'), (_match, before, table) => `${before}${tablePrefix}${table}`)
     .replace(new RegExp(`\\bON\\s+${appTables}(\\s*\\()`, 'gi'), (_match, table, after) => `ON ${tablePrefix}${table}${after}`);
 };
-
-class LocalSqliteDatabase implements ServerDatabase {
-  readonly mode = 'sqlite' as const;
-  private readonly database: InstanceType<typeof Database>;
-
-  constructor(path: string) {
-    this.database = new Database(path);
-  }
-
-  prepare(sql: string) {
-    return {
-      get: <T>(...params: SqlParameters) => this.get<T>(sql, ...params),
-      all: <T>(...params: SqlParameters) => this.all<T>(sql, ...params),
-      run: (...params: SqlParameters) => this.run(sql, ...params),
-    };
-  }
-
-  async exec(sql: string) {
-    this.database.exec(sql);
-  }
-
-  async get<T>(sql: string, ...params: SqlParameters): Promise<T | undefined> {
-    return this.database.prepare(sql).get(...normalizeParameters(params)) as T | undefined;
-  }
-
-  async all<T>(sql: string, ...params: SqlParameters): Promise<T[]> {
-    return this.database.prepare(sql).all(...normalizeParameters(params)) as T[];
-  }
-
-  async run(sql: string, ...params: SqlParameters): Promise<RunResult> {
-    const result = this.database.prepare(sql).run(...normalizeParameters(params));
-    return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
-  }
-
-  async batch(queries: SqlQuery[]): Promise<RunResult[]> {
-    const transaction = this.database.transaction(() => queries.map(({ sql, params = [] }) => {
-      const result = this.database.prepare(sql).run(...normalizeParameters(params));
-      return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
-    }));
-    return transaction.immediate();
-  }
-}
 
 class CloudflareD1RestDatabase implements ServerDatabase {
   readonly mode = 'cloudflare-d1' as const;
@@ -222,27 +178,20 @@ const findD1DatabaseId = async (accountId: string, apiToken: string, databaseNam
 };
 
 export const createServerDatabase = async (
-  localDatabasePath: string,
   options: ServerDatabaseOptions = {},
 ): Promise<ServerDatabase> => {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
   const databaseId = process.env.D1_DATABASE_ID?.trim();
   const databaseName = process.env.D1_DATABASE_NAME?.trim() || 'missionpro';
-  const configuredValues = [accountId, apiToken].filter(Boolean).length;
-
-  if (configuredValues > 0 && configuredValues < 2) {
-    throw new Error('D1 requires both CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.');
+  if (!accountId || !apiToken) {
+    throw new Error('Cloudflare D1 is required. Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in .env.local.');
   }
 
-  if (accountId && apiToken) {
-    const resolvedDatabaseId = databaseId || await findD1DatabaseId(accountId, apiToken, databaseName);
-    const tablePrefix = options.d1TablePrefix ?? '';
-    if (tablePrefix && !/^[a-z][a-z0-9_]*$/i.test(tablePrefix)) {
-      throw new Error('D1 table prefix must contain only letters, numbers, and underscores.');
-    }
-    return new CloudflareD1RestDatabase(accountId, resolvedDatabaseId, apiToken, tablePrefix);
+  const resolvedDatabaseId = databaseId || await findD1DatabaseId(accountId, apiToken, databaseName);
+  const tablePrefix = options.d1TablePrefix ?? '';
+  if (tablePrefix && !/^[a-z][a-z0-9_]*$/i.test(tablePrefix)) {
+    throw new Error('D1 table prefix must contain only letters, numbers, and underscores.');
   }
-
-  return new LocalSqliteDatabase(localDatabasePath);
+  return new CloudflareD1RestDatabase(accountId, resolvedDatabaseId, apiToken, tablePrefix);
 };

@@ -27,7 +27,7 @@ const main = async () => {
     throw new Error('Configure CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in .env.local first.');
   }
 
-  const database = await createServerDatabase(localDatabasePath, { d1TablePrefix: '' });
+  const database = await createServerDatabase({ d1TablePrefix: '' });
   if (database.mode !== 'cloudflare-d1') {
     throw new Error('The schema migration target must be Cloudflare D1.');
   }

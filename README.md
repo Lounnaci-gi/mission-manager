@@ -30,8 +30,8 @@ The server can use the Cloudflare D1 database `missionpro` through the D1 REST A
 - `CLOUDFLARE_ACCOUNT_ID`
 - `CLOUDFLARE_API_TOKEN` with D1 read/write permissions
 
-The server looks up `missionpro` by name by default. Set `D1_DATABASE_NAME` to use another database name, or optionally set `D1_DATABASE_ID` to bypass the lookup. Once those credentials are configured, all application API reads and writes go to D1. Without them, the server continues to use local `data.db`.
+The server looks up `missionpro` by name by default. Set `D1_DATABASE_NAME` to use another database name, or optionally set `D1_DATABASE_ID` to bypass the lookup. `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` are required; the server stops with a clear error if they are missing. There is no local SQLite fallback.
 
-To move the current local application data to an empty D1 database, run `npm run migrate:cloudflare` for a read-only preview, then `npm run migrate:cloudflare -- --apply` to import it. The import includes users, sectors, employees, missions, and notifications; it does not modify `data.db`. A populated D1 database is not overwritten. If an import is interrupted, rerun with `--apply --resume` to insert any remaining rows without replacing existing IDs. `bdd.csv` is not read at runtime; it can remain as an archival source file.
+The one-time import utility can preview or copy data from the existing `data.db`; it does not modify that file. A populated D1 database is not overwritten. The application itself reads and writes only Cloudflare D1.
 
 If `missionpro` already has an incompatible `employees` schema, run `npm run schema:missionpro` to preview a safe promotion from the `mm_*` tables. Add `-- --apply` only after reviewing the preview. The migration archives the empty legacy employee and mission tables, promotes the application schema to the standard table names, and keeps the `mm_*` tables as rollback copies.

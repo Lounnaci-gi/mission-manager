@@ -91,8 +91,8 @@ async function startServer() {
   const PORT = 3001;
   const HOST = process.env.APP_HOST || '127.0.0.1';
 
-  const db = await createServerDatabase(path.join(__dirname, 'data.db'));
-  console.log(`Using ${db.mode} database${db.mode === 'cloudflare-d1' ? ` (${process.env.D1_DATABASE_NAME || 'missionpro'})` : ''}`);
+  const db = await createServerDatabase();
+  console.log(`Using Cloudflare D1 database (${process.env.D1_DATABASE_NAME || 'missionpro'})`);
 
   try {
     const schema = await readFile(path.join(__dirname, 'migrations', '0001_initial_schema.sql'), 'utf8');
