@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { format, endOfMonth, parseISO, startOfMonth } from 'date-fns';
+import { ar } from 'date-fns/locale';
 import { useApp } from '../context/AppContext';
 import { Mission } from '../types';
 import { MissionA4 } from '../components/missions/MissionA4';
@@ -36,9 +37,31 @@ const dateRangesOverlap = (
   return startA <= endOfRangeB && startB <= endOfRangeA;
 };
 
+const getMissionPeriodLabel = (mission: Mission) => {
+  if (mission.type === "monthly") {
+    return format(parseISO(mission.startDate), "MMMM yyyy", { locale: ar });
+  }
+
+  const startDate = format(parseISO(mission.startDate), "dd/MM/yyyy");
+  const endDate = mission.isIndefinite
+    ? "غير محدد"
+    : format(parseISO(mission.endDate), "dd/MM/yyyy");
+  return `${startDate} - ${endDate}`;
+};
+
 export const MissionsPage = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const typeParam = searchParams.get('type');
+  const missionSubTab = searchParams.get('view') === 'history' ? 'history' : 'create';
+  const setMissionSubTab = (tab: "create" | "history") => {
+    const nextSearchParams = new URLSearchParams(searchParams);
+    if (tab === "history") {
+      nextSearchParams.set("view", "history");
+    } else {
+      nextSearchParams.delete("view");
+    }
+    setSearchParams(nextSearchParams);
+  };
 
   const { 
     user, 
@@ -49,7 +72,6 @@ export const MissionsPage = () => {
     setLoading
   } = useApp();
 
-  const [missionSubTab, setMissionSubTab] = useState<"create" | "history">("create");
   const [createStep, setCreateStep] = useState<1 | 2>(1);
   const [selectedEmployees, setSelectedEmployees] = useState<string[]>([]);
   const [missionData, setMissionData] = useState<Partial<Mission>>({
@@ -79,6 +101,10 @@ export const MissionsPage = () => {
 
   const [historyStatusFilter, setHistoryStatusFilter] = useState<string>("all");
   const [historyTypeFilter, setHistoryTypeFilter] = useState<string>(typeParam || "all");
+  const [historyDepartmentFilter, setHistoryDepartmentFilter] = useState<string>("all");
+  const [historyDateFrom, setHistoryDateFrom] = useState("");
+  const [historyDateTo, setHistoryDateTo] = useState("");
+  const [expandedDepartment, setExpandedDepartment] = useState<string | null>(null);
   const [showEmployeeFilters, setShowEmployeeFilters] = useState(false);
   const [employeeDeptFilter, setEmployeeDeptFilter] = useState("all");
   const [employeePositionFilter, setEmployeePositionFilter] = useState("all");
@@ -93,14 +119,18 @@ export const MissionsPage = () => {
   });
 
   useEffect(() => {
-    if (typeParam) {
-      setHistoryTypeFilter(typeParam);
-    }
+    setHistoryTypeFilter(typeParam || "all");
   }, [typeParam]);
 
-  const [printingMission, setPrintingMission] = useState<Mission | null>(null);
+  const [printingMissions, setPrintingMissions] = useState<Mission[] | null>(null);
   const [isCustomTransport, setIsCustomTransport] = useState(false);
   const [isCustomNature, setIsCustomNature] = useState(false);
+
+  useEffect(() => {
+    if (!printingMissions?.length) return;
+    window.print();
+    setPrintingMissions(null);
+  }, [printingMissions]);
 
   // Sorting State
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' } | null>({ key: 'name', direction: 'asc' });
@@ -196,15 +226,44 @@ export const MissionsPage = () => {
         const matchesType = 
           historyTypeFilter === "all" || m.type === historyTypeFilter;
 
-        return matchesSearch && matchesStatus && matchesType;
+        const missionEndDate = m.isIndefinite || !m.endDate ? "9999-12-31" : m.endDate;
+        const validDateRange = !historyDateFrom || !historyDateTo || historyDateFrom <= historyDateTo;
+        const matchesDateRange =
+          validDateRange &&
+          (!historyDateFrom || missionEndDate >= historyDateFrom) &&
+          (!historyDateTo || m.startDate <= historyDateTo);
+
+        const department = m.employeeDepartment?.trim() || "غير محدد";
+        const matchesDepartment =
+          historyDepartmentFilter === "all" || department === historyDepartmentFilter;
+
+        return matchesSearch && matchesStatus && matchesType && matchesDepartment && matchesDateRange;
       })
       .sort(
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
       );
-  }, [missions, searchTerm, historyStatusFilter, historyTypeFilter]);
+  }, [missions, searchTerm, historyStatusFilter, historyTypeFilter, historyDepartmentFilter, historyDateFrom, historyDateTo]);
 
-  const handleCreateMission = async () => {
+  const historyDepartments = useMemo(() => {
+    const departments = missions.map(mission => mission.employeeDepartment?.trim() || "غير محدد");
+    return [...new Set(departments)].sort((a, b) => a.localeCompare(b, "ar"));
+  }, [missions]);
+
+  const missionsByDepartment = useMemo(() => {
+    const groupedMissions = new Map<string, Mission[]>();
+    filteredMissions.forEach(mission => {
+      const department = mission.employeeDepartment?.trim() || "غير محدد";
+      const departmentMissions = groupedMissions.get(department) || [];
+      departmentMissions.push(mission);
+      groupedMissions.set(department, departmentMissions);
+    });
+    return [...groupedMissions.entries()].sort(([departmentA], [departmentB]) =>
+      departmentA.localeCompare(departmentB, "ar")
+    );
+  }, [filteredMissions]);
+
+  const handleCreateMission = async (printAfterCreate = false) => {
     if (selectedEmployees.length === 0) {
       await Swal.fire('تنبيه', 'الرجاء اختيار موظف واحد على الأقل', 'warning');
       return;
@@ -286,6 +345,7 @@ export const MissionsPage = () => {
       });
 
       let currentSequence = lastNumber;
+      const createdMissions: Mission[] = [];
 
       for (const empId of selectedEmployees) {
         const emp = employees.find((e) => e.id === empId);
@@ -294,23 +354,25 @@ export const MissionsPage = () => {
         currentSequence++;
         const id = Math.random().toString(36).substr(2, 9);
         const missionRef = `${currentSequence.toString().padStart(5, '0')}/${currentYear}`;
+        const createdAt = new Date().toISOString();
+        const newMission = {
+          ...missionData,
+          ...missionDates,
+          isIndefinite: missionData.type === "monthly" ? false : missionData.isIndefinite,
+          id,
+          employeeId: empId,
+          employeeName: emp.name,
+          employeePosition: emp.position,
+          employeeDepartment: emp.department,
+          reference: missionRef,
+          createdAt,
+          status: "planned" as const,
+        } as Mission;
 
         const response = await fetch("/api/missions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...missionData,
-            ...missionDates,
-            isIndefinite: missionData.type === "monthly" ? false : missionData.isIndefinite,
-            id,
-            employeeId: empId,
-            employeeName: emp.name,
-            employeePosition: emp.position,
-            reference: missionRef,
-            createdAt: new Date().toISOString(),
-            status: "planned",
-            userId: user.id,
-          }),
+          body: JSON.stringify({ ...newMission, userId: user.id }),
         });
         if (response.status === 409) {
           const error = await response.json();
@@ -325,6 +387,7 @@ export const MissionsPage = () => {
         if (!response.ok) {
           throw new Error('Failed to create mission');
         }
+        createdMissions.push(newMission);
       }
       refreshData();
       setSelectedEmployees([]);
@@ -335,6 +398,9 @@ export const MissionsPage = () => {
         timer: 1500,
         showConfirmButton: false
       });
+      if (printAfterCreate && createdMissions.length > 0) {
+        setPrintingMissions(createdMissions);
+      }
     } catch (error) {
       console.error(error);
       await Swal.fire('خطأ!', 'حدث خطأ أثناء حفظ المهمة', 'error');
@@ -343,16 +409,8 @@ export const MissionsPage = () => {
     }
   };
 
-  const handlePrint = (mission?: Mission) => {
-    if (mission) {
-      setPrintingMission(mission);
-      setTimeout(() => {
-        window.print();
-        setPrintingMission(null);
-      }, 100);
-    } else {
-      window.print();
-    }
+  const handlePrint = (missionsToPrint: Mission | Mission[]) => {
+    setPrintingMissions(Array.isArray(missionsToPrint) ? missionsToPrint : [missionsToPrint]);
   };
 
 
@@ -371,9 +429,13 @@ export const MissionsPage = () => {
 
     if (result.isConfirmed) {
       try {
-        await fetch(`/api/missions/${id}`, { method: "DELETE" });
+        const response = await fetch(`/api/missions/${id}`, { method: "DELETE" });
+        if (!response.ok) {
+          const error = await response.json().catch(() => null);
+          throw new Error(error?.error || "تعذر حذف المهمة");
+        }
         refreshData();
-        Swal.fire({
+        await Swal.fire({
           title: 'تم الحذف!',
           text: 'تم حذف المهمة بنجاح.',
           icon: 'success',
@@ -382,7 +444,8 @@ export const MissionsPage = () => {
         });
       } catch (err) {
         console.error(err);
-        Swal.fire('خطأ!', 'حدث خطأ أثناء الحذف', 'error');
+        const message = err instanceof Error ? err.message : 'حدث خطأ أثناء الحذف';
+        await Swal.fire('خطأ!', message, 'error');
       }
     }
   };
@@ -441,8 +504,8 @@ export const MissionsPage = () => {
 
   return (
     <div className="flex-1 flex flex-col p-8 overflow-y-auto no-scrollbar">
-      {printingMission && (
-        <MissionA4 mission={printingMission} />
+      {printingMissions && (
+        <MissionA4 missions={printingMissions} />
       )}
 
       <header className="flex flex-col md:flex-row justify-between items-start md:items-end gap-6 mb-10">
@@ -474,7 +537,7 @@ export const MissionsPage = () => {
                   : "text-gray-400 hover:text-obat-blue"
               }`}
             >
-              السجل الكامل
+              المهمات المسجلة
             </button>
           </div>
           {missionSubTab === "create" && createStep === 2 && (
@@ -486,12 +549,22 @@ export const MissionsPage = () => {
                 السابق
               </button>
               <button
-                onClick={handleCreateMission}
+                onClick={() => handleCreateMission()}
                 disabled={selectedEmployees.length === 0}
                 className="px-8 py-3 bg-obat-blue text-white rounded-xl text-sm font-bold shadow-lg shadow-obat-blue/20 hover:bg-blue-700 transition-all disabled:opacity-50 disabled:grayscale flex items-center justify-center gap-2"
               >
                 حفظ وإصدار ({selectedEmployees.length})
               </button>
+              {missionData.type === "monthly" && (
+                <button
+                  onClick={() => handleCreateMission(true)}
+                  disabled={selectedEmployees.length === 0}
+                  className="px-6 py-3 bg-obat-teal text-white rounded-xl text-sm font-bold hover:brightness-95 transition-all disabled:opacity-50 disabled:grayscale flex items-center justify-center gap-2"
+                >
+                  <Printer className="w-4 h-4" />
+                  إصدار وطباعة ({selectedEmployees.length})
+                </button>
+              )}
             </div>
           )}
           {missionSubTab === "create" && createStep === 1 && (
@@ -976,10 +1049,10 @@ export const MissionsPage = () => {
     ) : (
         /* History View */
         <div className="space-y-6">
-           <div className="flex flex-wrap items-end gap-6 bg-white p-6 rounded-2xl border border-obat-border shadow-sm">
-            <div className="space-y-1.5">
+           <div className="flex flex-wrap items-end gap-4 bg-white p-6 rounded-2xl border border-obat-border shadow-sm">
+            <div className="flex w-full flex-col gap-1.5 sm:w-[180px]">
               <label className="text-xs font-bold text-gray-500 flex items-center gap-2"><Filter className="w-3 h-3" /> حالة المهمة</label>
-              <select value={historyStatusFilter} onChange={(e) => setHistoryStatusFilter(e.target.value)} className="min-w-[180px] bg-obat-gray border border-transparent rounded-xl p-2.5 text-xs font-bold outline-none focus:ring-1 focus:ring-obat-blue focus:bg-white transition-all">
+              <select value={historyStatusFilter} onChange={(e) => setHistoryStatusFilter(e.target.value)} className="h-11 w-full bg-obat-gray border border-transparent rounded-xl p-2.5 text-xs font-bold outline-none focus:ring-1 focus:ring-obat-blue focus:bg-white transition-all">
                 <option value="all">كل الحالات</option>
                 <option value="planned">مخطط لها</option>
                 <option value="active">قيد التنفيذ</option>
@@ -988,52 +1061,158 @@ export const MissionsPage = () => {
               </select>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="flex w-full flex-col gap-1.5 sm:w-[180px]">
               <label className="text-xs font-bold text-gray-500 flex items-center gap-2"><Filter className="w-3 h-3" /> نوع المهمة</label>
-              <select value={historyTypeFilter} onChange={(e) => setHistoryTypeFilter(e.target.value)} className="min-w-[180px] bg-obat-gray border border-transparent rounded-xl p-2.5 text-xs font-bold outline-none focus:ring-1 focus:ring-obat-blue focus:bg-white transition-all">
+              <select value={historyTypeFilter} onChange={(e) => setHistoryTypeFilter(e.target.value)} className="h-11 w-full bg-obat-gray border border-transparent rounded-xl p-2.5 text-xs font-bold outline-none focus:ring-1 focus:ring-obat-blue focus:bg-white transition-all">
                 <option value="all">كل الأنواع</option>
                 <option value="monthly">شهرية</option>
                 <option value="special">خاصة</option>
               </select>
             </div>
+
+            <div className="flex w-full flex-col gap-1.5 sm:w-[220px]">
+              <label className="text-xs font-bold text-gray-500 flex items-center gap-2"><Filter className="w-3 h-3" /> المركز / المؤسسة</label>
+              <select value={historyDepartmentFilter} onChange={(e) => setHistoryDepartmentFilter(e.target.value)} className="h-11 w-full bg-obat-gray border border-transparent rounded-xl p-2.5 text-xs font-bold outline-none focus:ring-1 focus:ring-obat-blue focus:bg-white transition-all">
+                <option value="all">كل المراكز</option>
+                {historyDepartments.map(department => (
+                  <option key={department} value={department}>{department}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex w-full flex-col gap-1.5 sm:w-[180px]">
+              <label className="text-xs font-bold text-gray-500">من تاريخ</label>
+              <input
+                type="date"
+                lang="fr-FR"
+                dir="ltr"
+                value={historyDateFrom}
+                max={historyDateTo || undefined}
+                onChange={(e) => setHistoryDateFrom(e.target.value)}
+                className="h-11 w-full bg-obat-gray border border-transparent rounded-xl p-2.5 text-xs font-bold outline-none focus:ring-1 focus:ring-obat-blue focus:bg-white transition-all"
+              />
+            </div>
+
+            <div className="flex w-full flex-col gap-1.5 sm:w-[180px]">
+              <label className="text-xs font-bold text-gray-500">إلى تاريخ</label>
+              <input
+                type="date"
+                lang="fr-FR"
+                dir="ltr"
+                value={historyDateTo}
+                min={historyDateFrom || undefined}
+                onChange={(e) => setHistoryDateTo(e.target.value)}
+                className="h-11 w-full bg-obat-gray border border-transparent rounded-xl p-2.5 text-xs font-bold outline-none focus:ring-1 focus:ring-obat-blue focus:bg-white transition-all"
+              />
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-            {filteredMissions.map(mission => (
-              <div key={mission.id} className="bg-white rounded-2xl border border-obat-border p-5 flex flex-col gap-4 hover:shadow-lg transition-all">
-                <div className="flex justify-between items-start">
-                  <div className="flex items-center gap-4">
-                    <div className="w-12 h-12 rounded-xl bg-obat-blue/5 text-obat-blue flex items-center justify-center font-bold border border-obat-blue/10">
-                      {mission.employeeName.charAt(0)}
-                    </div>
-                    <div>
-                      <p className="font-bold text-obat-dark text-sm">{mission.employeeName}</p>
-                      <p className="text-[10px] text-gray-400 font-mono">{mission.reference}</p>
-                    </div>
-                  </div>
-                  <div className="flex gap-1">
-                    <button onClick={() => handlePrint(mission)} className="p-2 hover:bg-obat-gray rounded-lg text-gray-400 hover:text-obat-blue transition-all"><Printer className="w-4 h-4" /></button>
-                    <button onClick={() => handleDeleteMission(mission.id)} className="p-2 hover:bg-red-50 rounded-lg text-gray-300 hover:text-red-500 transition-all"><Trash2 className="w-4 h-4" /></button>
-                  </div>
-                </div>
-                <div className="pt-4 border-t border-obat-border/50 flex items-center justify-between">
-                   <div className="flex items-center gap-2">
-                      {getStatusIcon(mission.status)}
-                      <select 
-                        value={mission.status}
-                        onChange={(e) => handleStatusChange(mission.id, e.target.value)}
-                        className="text-[10px] font-bold text-gray-500 bg-transparent border-none outline-none cursor-pointer hover:text-obat-blue transition-colors"
-                      >
-                        <option value="planned">مخطط لها</option>
-                        <option value="active">قيد التنفيذ</option>
-                        <option value="completed">منتهية</option>
-                        <option value="cancelled">ملغاة</option>
-                      </select>
-                   </div>
-                   <span className="text-[10px] text-gray-400">{format(parseISO(mission.startDate), 'yyyy/MM/dd')}</span>
-                </div>
-              </div>
-            ))}
+          <div className="overflow-x-auto rounded-2xl border border-obat-border bg-white">
+            <table className="w-full min-w-[800px] border-collapse text-right">
+              <thead>
+                <tr className="border-b border-obat-border bg-obat-gray/50">
+                  <th className="px-5 py-4 text-xs font-black text-gray-500">المركز / المؤسسة</th>
+                  <th className="px-5 py-4 text-xs font-black text-gray-500">عدد أوامر المهمة</th>
+                  <th className="px-5 py-4 text-xs font-black text-gray-500">الفترة</th>
+                  <th className="px-5 py-4 text-xs font-black text-gray-500">الإجراءات</th>
+                </tr>
+              </thead>
+              {missionsByDepartment.map(([department, departmentMissions]) => {
+                const isExpanded = expandedDepartment === department;
+                const missionPeriods = [...new Set(departmentMissions.map(getMissionPeriodLabel))];
+                return (
+                  <tbody key={department} className="divide-y divide-obat-border">
+                    <tr className="hover:bg-obat-gray/20">
+                      <td className="px-5 py-4 text-sm font-bold text-obat-dark">{department}</td>
+                      <td className="px-5 py-4 text-sm font-semibold text-gray-600">{departmentMissions.length}</td>
+                      <td className="px-5 py-4 text-sm text-gray-600">{missionPeriods.join("، ")}</td>
+                      <td className="px-5 py-4">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handlePrint(departmentMissions)}
+                            title="طباعة جميع أوامر هذا المركز"
+                            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold text-obat-blue hover:bg-obat-blue/5"
+                          >
+                            <Printer className="h-4 w-4" />
+                            طباعة الأوامر
+                          </button>
+                          <button
+                            onClick={() => setExpandedDepartment(isExpanded ? null : department)}
+                            aria-expanded={isExpanded}
+                            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold text-gray-500 hover:bg-gray-50"
+                          >
+                            {isExpanded ? "إخفاء الأوامر" : "عرض الأوامر"}
+                            <ChevronDown className={`h-4 w-4 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr>
+                        <td colSpan={4} className="bg-gray-50/70 p-4">
+                          <div className="overflow-x-auto rounded-lg border border-obat-border bg-white">
+                            <table className="w-full min-w-[800px] border-collapse text-right">
+                              <thead>
+                                <tr className="border-b border-obat-border bg-obat-gray/40">
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">رقم الأمر</th>
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">النوع</th>
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">طبيعة المهمة</th>
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">الفترة</th>
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">الحالة</th>
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">إجراءات</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-obat-border">
+                                {departmentMissions.map(mission => (
+                                  <tr key={mission.id}>
+                                    <td className="px-4 py-3 text-xs font-mono text-gray-600">{mission.reference}</td>
+                                    <td className="px-4 py-3 text-xs text-gray-600">{mission.type === "monthly" ? "شهرية" : "خاصة"}</td>
+                                    <td className="px-4 py-3 text-xs text-gray-600">{mission.nature}</td>
+                                    <td className="px-4 py-3 text-xs text-gray-600">{getMissionPeriodLabel(mission)}</td>
+                                    <td className="px-4 py-3">
+                                      <div className="flex items-center gap-2">
+                                        {getStatusIcon(mission.status)}
+                                        <select
+                                          value={mission.status}
+                                          onChange={(e) => handleStatusChange(mission.id, e.target.value)}
+                                          className="text-[10px] font-bold text-gray-500 bg-transparent border-none outline-none cursor-pointer hover:text-obat-blue transition-colors"
+                                        >
+                                          <option value="planned">مخطط لها</option>
+                                          <option value="active">قيد التنفيذ</option>
+                                          <option value="completed">منتهية</option>
+                                          <option value="cancelled">ملغاة</option>
+                                        </select>
+                                      </div>
+                                    </td>
+                                    <td className="px-4 py-3">
+                                      <div className="flex items-center gap-1">
+                                        <button onClick={() => handlePrint(mission)} title="طباعة أمر المهمة" className="rounded-lg p-2 text-gray-400 hover:bg-obat-gray hover:text-obat-blue">
+                                          <Printer className="h-4 w-4" />
+                                        </button>
+                                        <button onClick={() => handleDeleteMission(mission.id)} title="حذف أمر المهمة" className="rounded-lg p-2 text-gray-300 hover:bg-red-50 hover:text-red-500">
+                                          <Trash2 className="h-4 w-4" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                );
+              })}
+              {missionsByDepartment.length === 0 && (
+                <tbody>
+                  <tr>
+                    <td colSpan={3} className="px-5 py-10 text-center text-sm font-bold text-gray-400">لا توجد مهمات مطابقة للفلاتر المحددة</td>
+                  </tr>
+                </tbody>
+              )}
+            </table>
           </div>
         </div>
       )}

@@ -4,7 +4,8 @@ import {
   Users, 
   LogOut, 
   Search, 
-  X
+  X,
+  UserPlus
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { useApp } from '../../context/AppContext';
@@ -14,7 +15,8 @@ export const Sidebar = () => {
     isSidebarOpen, 
     setIsSidebarOpen, 
     searchTerm, 
-    setSearchTerm
+    setSearchTerm,
+    user
   } = useApp();
 
   const handleLogout = async () => {
@@ -37,9 +39,13 @@ export const Sidebar = () => {
       subItems: [
         { name: 'Monthly', path: '/missions?type=monthly', label: 'المهام الشهرية' },
         { name: 'Special', path: '/missions?type=special', label: 'المهام الخاصة' },
+        { name: 'Registered', path: '/missions?view=history', label: 'المهمات المسجلة' },
       ]
     },
     { name: 'Employees', icon: Users, path: '/employees', label: 'قائمة الموظفين' },
+    ...(user?.role === 'admin' ? [
+      { name: 'UserManagement', icon: UserPlus, path: '/users', label: 'إدارة المستخدمين' },
+    ] : []),
   ];
 
   return (

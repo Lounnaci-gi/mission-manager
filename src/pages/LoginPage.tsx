@@ -8,9 +8,6 @@ export const LoginPage = () => {
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [selectedSectors, setSelectedSectors] = useState<string[]>([]);
-  const [availableSectors, setAvailableSectors] = useState<string[]>([]);
-  const [sectorsLoading, setSectorsLoading] = useState(false);
   const [registrationEnabled, setRegistrationEnabled] = useState(false);
 
   React.useEffect(() => {
@@ -26,27 +23,6 @@ export const LoginPage = () => {
       });
   }, []);
 
-  React.useEffect(() => {
-    if (authMode === "register") {
-      setSectorsLoading(true);
-      console.log("Fetching sectors...");
-      fetch("/api/sectors")
-        .then(res => {
-          if (!res.ok) throw new Error("Failed to fetch sectors");
-          return res.json();
-        })
-        .then(data => {
-          console.log("Sectors received:", data.length);
-          setAvailableSectors(data);
-        })
-        .catch(err => {
-          console.error("Sectors fetch error:", err);
-          void Swal.fire('خطأ!', 'تعذر تحميل قائمة القطاعات', 'error');
-        })
-        .finally(() => setSectorsLoading(false));
-    }
-  }, [authMode]);
-
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -57,8 +33,7 @@ export const LoginPage = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ 
           email: username, 
-          password,
-          sectors: authMode === "register" ? selectedSectors : undefined
+          password
         }),
       });
       const data = await res.json();
@@ -79,20 +54,6 @@ export const LoginPage = () => {
       }
     } finally {
       setLoading(false);
-    }
-  };
-
-  const toggleSector = (sector: string) => {
-    setSelectedSectors(prev => 
-      prev.includes(sector) ? prev.filter(s => s !== sector) : [...prev, sector]
-    );
-  };
-
-  const selectAllSectors = () => {
-    if (selectedSectors.length === availableSectors.length) {
-      setSelectedSectors([]);
-    } else {
-      setSelectedSectors(availableSectors);
     }
   };
 
@@ -136,49 +97,6 @@ export const LoginPage = () => {
               placeholder="••••••••"
             />
           </div>
-
-          {authMode === "register" && (
-            <div className="space-y-2">
-              <div className="flex justify-between items-center pr-1">
-                <label className="text-xs font-bold text-obat-dark/60 block">تحديد القطاعات (Secteurs)</label>
-                <button 
-                  type="button"
-                  onClick={selectAllSectors}
-                  className="text-[10px] font-bold text-obat-blue hover:underline"
-                >
-                  {selectedSectors.length === availableSectors.length ? "إلغاء الكل" : "تحديد الكل"}
-                </button>
-              </div>
-              
-              <div className="grid grid-cols-1 gap-2 max-h-48 overflow-y-auto p-2 border border-obat-border rounded-xl bg-gray-50/50">
-                {sectorsLoading ? (
-                  <div className="py-8 text-center text-xs text-gray-400 font-bold">جاري تحميل القطاعات...</div>
-                ) : availableSectors.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-gray-400 font-bold">لم يتم العثور على قطاعات</div>
-                ) : (
-                  availableSectors.map(sector => (
-                    <button
-                      key={sector}
-                      type="button"
-                      onClick={() => toggleSector(sector)}
-                      className={`flex items-center gap-2 p-2.5 rounded-lg text-xs transition-all text-right ${
-                        selectedSectors.includes(sector)
-                          ? "bg-obat-blue text-white shadow-md shadow-obat-blue/10"
-                          : "bg-white text-gray-600 hover:bg-gray-100 border border-obat-border"
-                      }`}
-                    >
-                      <div className={`w-3.5 h-3.5 rounded-md border flex items-center justify-center flex-shrink-0 ${
-                        selectedSectors.includes(sector) ? 'border-white bg-white text-obat-blue' : 'border-gray-300'
-                      }`}>
-                        {selectedSectors.includes(sector) && <div className="w-2 h-2 bg-obat-blue rounded-sm" />}
-                      </div>
-                      <span className="truncate">{sector}</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </div>
-          )}
 
           <button
             type="submit"

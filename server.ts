@@ -17,6 +17,7 @@ interface AuthUser {
   id: string;
   email: string;
   sectors: string[];
+  role: 'admin' | 'user';
 }
 
 const getSessionToken = (req: Request) =>
@@ -60,6 +61,14 @@ const clearSessionCookie = (res: Response) => {
 const getAuthenticatedUser = (res: Response): AuthUser =>
   res.locals.authUser as AuthUser;
 
+const requireAdmin = (_req: Request, res: Response, next: NextFunction) => {
+  if (getAuthenticatedUser(res).role !== 'admin') {
+    res.status(403).json({ error: 'Administrator access required' });
+    return;
+  }
+  next();
+};
+
 const getUserSectors = (user: any): string[] => {
   try {
     const sectors = JSON.parse(user.sectors || '[]');
@@ -87,6 +96,7 @@ async function startServer() {
         email TEXT UNIQUE,
         password TEXT,
         sectors TEXT,
+        role TEXT NOT NULL DEFAULT 'user',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
 
@@ -150,6 +160,16 @@ async function startServer() {
     try {
       db.prepare('ALTER TABLE users ADD COLUMN sectors TEXT').run();
     } catch (e) {}
+    try {
+      db.prepare("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'").run();
+    } catch (e) {}
+    const existingAdmins: any[] = db.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY created_at ASC, rowid ASC").all();
+    const firstUser: any = db.prepare('SELECT id FROM users ORDER BY created_at ASC, rowid ASC LIMIT 1').get();
+    const adminId = existingAdmins[0]?.id || firstUser?.id;
+    if (adminId) {
+      db.prepare("UPDATE users SET role = CASE WHEN id = ? THEN 'admin' ELSE 'user' END").run(adminId);
+    }
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_single_admin_idx ON users(role) WHERE role = 'admin'");
     try {
       db.prepare('ALTER TABLE missions ADD COLUMN employee_position TEXT').run();
     } catch (e) {}
@@ -229,12 +249,10 @@ async function startServer() {
       }
     });
     
-    // Give admin user all sectors by default
-    const admin: any = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get('Lounnaci');
-    if (admin && (!admin.sectors || admin.sectors === "" || admin.sectors === "[]")) {
-      const allSectors = db.prepare('SELECT name FROM sectors').all().map((s: any) => s.name);
-      db.prepare('UPDATE users SET sectors = ? WHERE email = ?').run(JSON.stringify(allSectors), admin.email);
-      console.log(`Updated sectors for admin user: ${admin.email}`);
+    const admin: any = db.prepare("SELECT id FROM users WHERE role = 'admin'").get();
+    if (admin) {
+      const allSectors = db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((sector: any) => sector.name);
+      db.prepare('UPDATE users SET sectors = ? WHERE id = ?').run(JSON.stringify(allSectors), admin.id);
     }
 
   } catch (err) {
@@ -280,7 +298,10 @@ async function startServer() {
     next();
   }, (_req, res) => {
     try {
-      const sectors = db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((s: any) => s.name);
+      const currentUser = hasRegisteredUsers() ? getAuthenticatedUser(res) : undefined;
+      const sectors = currentUser && currentUser.role !== 'admin'
+        ? currentUser.sectors
+        : db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((sector: any) => sector.name);
       res.json(sectors);
     } catch (error) {
       console.error("Error fetching sectors:", error);
@@ -297,38 +318,38 @@ async function startServer() {
     `).run(id, userId, title, message, type, missionId || null);
   };
 
+  const syncUserSessions = () => {
+    const userSectors = new Map<string, string[]>();
+    db.prepare('SELECT id, sectors FROM users').all().forEach((account: any) => {
+      userSectors.set(account.id, getUserSectors(account));
+    });
+    for (const [token, session] of sessions) {
+      const sectors = userSectors.get(session.user.id);
+      if (sectors) {
+        sessions.set(token, { ...session, user: { ...session.user, sectors } });
+      }
+    }
+  };
+
   app.post('/api/auth/register', (req, res) => {
     const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
     const password = req.body.password;
-    const requestedSectors = req.body.sectors ?? [];
 
     if (!email || typeof password !== 'string' || !password || Buffer.byteLength(password, 'utf8') > 72) {
       res.status(400).json({ error: 'Invalid registration data' });
       return;
     }
-    if (!Array.isArray(requestedSectors) || requestedSectors.some((sector: unknown) => typeof sector !== 'string')) {
-      res.status(400).json({ error: 'Invalid sector selection' });
-      return;
-    }
-
-    const availableSectors = new Set(
-      db.prepare('SELECT name FROM sectors').all().map((sector: any) => sector.name),
-    );
-    if (requestedSectors.some((sector: string) => !availableSectors.has(sector))) {
-      res.status(400).json({ error: 'Invalid sector selection' });
-      return;
-    }
 
     const id = randomBytes(16).toString('hex');
-    const sectors = [...new Set(requestedSectors as string[])];
+    const sectors = db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((sector: any) => sector.name);
     const hashedPassword = bcrypt.hashSync(password, 12);
 
     try {
       const createFirstUser = db.transaction(() => {
         if (hasRegisteredUsers()) return null;
-        db.prepare('INSERT INTO users (id, email, password, sectors) VALUES (?, ?, ?, ?)')
-          .run(id, email, hashedPassword, JSON.stringify(sectors));
-        return { id, email, sectors };
+        db.prepare('INSERT INTO users (id, email, password, sectors, role) VALUES (?, ?, ?, ?, ?)')
+          .run(id, email, hashedPassword, JSON.stringify(sectors), 'admin');
+        return { id, email, sectors, role: 'admin' as const };
       });
       const user = createFirstUser.immediate();
 
@@ -349,6 +370,203 @@ async function startServer() {
     }
   });
 
+  app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
+    const users = db.prepare(`
+      SELECT id, email, sectors, role, created_at
+      FROM users
+      ORDER BY email COLLATE NOCASE ASC
+    `).all().map((user: any) => ({
+      id: user.id,
+      email: user.email,
+      sectors: getUserSectors(user),
+      role: user.role,
+      createdAt: user.created_at,
+    }));
+    res.json(users);
+  });
+
+  app.get('/api/admin/sectors', requireAuth, requireAdmin, (_req, res) => {
+    const sectors = db.prepare('SELECT id, name FROM sectors ORDER BY name COLLATE NOCASE ASC').all();
+    res.json(sectors);
+  });
+
+  app.post('/api/admin/sectors', requireAuth, requireAdmin, (req, res) => {
+    const admin = getAuthenticatedUser(res);
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    if (!name || name.length > 128) {
+      res.status(400).json({ error: 'Invalid center name' });
+      return;
+    }
+
+    try {
+      const createSector = db.transaction(() => {
+        if (db.prepare('SELECT 1 FROM sectors WHERE LOWER(name) = LOWER(?)').get(name)) return null;
+        const inserted = db.prepare('INSERT INTO sectors (name) VALUES (?)').run(name);
+        const sectors = db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((sector: any) => sector.name);
+        db.prepare('UPDATE users SET sectors = ? WHERE id = ? AND role = ?').run(JSON.stringify(sectors), admin.id, 'admin');
+        return { id: Number(inserted.lastInsertRowid), centers: db.prepare('SELECT id, name FROM sectors ORDER BY name COLLATE NOCASE ASC').all(), sectors };
+      });
+      const created = createSector.immediate();
+      if (!created) {
+        res.status(409).json({ error: 'Center already exists' });
+        return;
+      }
+      syncUserSessions();
+      res.status(201).json({ name, ...created });
+    } catch (error) {
+      console.error('Center creation failed:', error);
+      res.status(500).json({ error: 'Center creation failed' });
+    }
+  });
+
+  app.put('/api/admin/sectors/:id', requireAuth, requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    if (!Number.isSafeInteger(id) || id < 1 || !name || name.length > 128) {
+      res.status(400).json({ error: 'Invalid center data' });
+      return;
+    }
+
+    try {
+      const renameSector = db.transaction(() => {
+        const existing: any = db.prepare('SELECT id, name FROM sectors WHERE id = ?').get(id);
+        if (!existing) return { error: 'المركز غير موجود', status: 404 };
+        if (db.prepare('SELECT 1 FROM sectors WHERE LOWER(name) = LOWER(?) AND id != ?').get(name, id)) {
+          return { error: 'يوجد مركز بهذا الاسم بالفعل', status: 409 };
+        }
+
+        db.prepare('UPDATE sectors SET name = ? WHERE id = ?').run(name, id);
+        const sectors = db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((sector: any) => sector.name);
+        const accounts = db.prepare('SELECT id, sectors, role FROM users').all();
+        const updateAccount = db.prepare('UPDATE users SET sectors = ? WHERE id = ?');
+        accounts.forEach((account: any) => {
+          const accountSectors = account.role === 'admin'
+            ? sectors
+            : [...new Set(getUserSectors(account).map((sector) => sector === existing.name ? name : sector))];
+          updateAccount.run(JSON.stringify(accountSectors), account.id);
+        });
+
+        return {
+          id,
+          name,
+          sectors,
+          centers: db.prepare('SELECT id, name FROM sectors ORDER BY name COLLATE NOCASE ASC').all(),
+        };
+      });
+      const result = renameSector.immediate();
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      syncUserSessions();
+      res.json(result);
+    } catch (error) {
+      console.error('Center update failed:', error);
+      res.status(500).json({ error: 'Center update failed' });
+    }
+  });
+
+  app.delete('/api/admin/sectors/:id', requireAuth, requireAdmin, (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      res.status(400).json({ error: 'Invalid center id' });
+      return;
+    }
+
+    try {
+      const deleteSector = db.transaction(() => {
+        const existing: any = db.prepare('SELECT id, name FROM sectors WHERE id = ?').get(id);
+        if (!existing) return { error: 'المركز غير موجود', status: 404 };
+
+        const employeeCount = db.prepare('SELECT COUNT(*) AS count FROM employees WHERE sector_id = ?').get(id).count;
+        if (employeeCount > 0) {
+          return { error: 'لا يمكن حذف مركز مرتبط بموظفين. انقل الموظفين إلى مركز آخر أولاً.', status: 409 };
+        }
+
+        db.prepare('DELETE FROM sectors WHERE id = ?').run(id);
+        const sectors = db.prepare('SELECT name FROM sectors ORDER BY name ASC').all().map((sector: any) => sector.name);
+        const accounts = db.prepare('SELECT id, sectors, role FROM users').all();
+        const updateAccount = db.prepare('UPDATE users SET sectors = ? WHERE id = ?');
+        accounts.forEach((account: any) => {
+          const accountSectors = account.role === 'admin'
+            ? sectors
+            : getUserSectors(account).filter((sector) => sector !== existing.name);
+          updateAccount.run(JSON.stringify(accountSectors), account.id);
+        });
+
+        return {
+          id,
+          sectors,
+          centers: db.prepare('SELECT id, name FROM sectors ORDER BY name COLLATE NOCASE ASC').all(),
+        };
+      });
+      const result = deleteSector.immediate();
+      if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      syncUserSessions();
+      res.json(result);
+    } catch (error) {
+      console.error('Center deletion failed:', error);
+      res.status(500).json({ error: 'Center deletion failed' });
+    }
+  });
+
+  app.post('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
+    const admin = getAuthenticatedUser(res);
+    const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
+    const password = req.body.password;
+    const requestedSectors = req.body.sectors;
+
+    if (
+      !email ||
+      email.length > 128 ||
+      typeof password !== 'string' ||
+      password.length < 8 ||
+      Buffer.byteLength(password, 'utf8') > 72 ||
+      !Array.isArray(requestedSectors) ||
+      requestedSectors.length === 0 ||
+      requestedSectors.some((sector: unknown) => typeof sector !== 'string')
+    ) {
+      res.status(400).json({ error: 'Invalid user data' });
+      return;
+    }
+
+    const sectors = [...new Set(requestedSectors as string[])];
+    const availableSectors = new Set(
+      db.prepare('SELECT name FROM sectors').all().map((sector: any) => sector.name),
+    );
+    if (sectors.some((sector) => !admin.sectors.includes(sector) || !availableSectors.has(sector))) {
+      res.status(403).json({ error: 'One or more selected centers are not available to this administrator' });
+      return;
+    }
+
+    const id = randomBytes(16).toString('hex');
+    const hashedPassword = bcrypt.hashSync(password, 12);
+    try {
+      const createUser = db.transaction(() => {
+        if (db.prepare('SELECT 1 FROM users WHERE LOWER(email) = LOWER(?)').get(email)) return false;
+        db.prepare('INSERT INTO users (id, email, password, sectors, role) VALUES (?, ?, ?, ?, ?)')
+          .run(id, email, hashedPassword, JSON.stringify(sectors), 'user');
+        return true;
+      });
+
+      if (!createUser.immediate()) {
+        res.status(409).json({ error: 'Username already exists' });
+        return;
+      }
+      res.status(201).json({ id, email, sectors, role: 'user' });
+    } catch (error: any) {
+      if (error.message.includes('UNIQUE constraint failed')) {
+        res.status(409).json({ error: 'Username already exists' });
+        return;
+      }
+      console.error('User creation failed:', error);
+      res.status(500).json({ error: 'User creation failed' });
+    }
+  });
+
   app.post('/api/auth/login', (req, res) => {
     const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
     const password = req.body.password;
@@ -361,6 +579,7 @@ async function startServer() {
         id: user.id,
         email: user.email,
         sectors: getUserSectors(user),
+        role: user.role === 'admin' ? 'admin' : 'user',
       };
       setSessionCookie(res, authenticatedUser);
       res.setHeader('Cache-Control', 'no-store');

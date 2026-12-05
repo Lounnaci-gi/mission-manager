@@ -4,6 +4,7 @@ import { MainLayout } from './components/layout/MainLayout';
 import { MissionsPage } from './pages/MissionsPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { LoginPage } from './pages/LoginPage';
+import { UsersPage } from './pages/UsersPage';
 
 const AppRoutes = () => {
   const { user, loading } = useApp();
@@ -26,6 +27,7 @@ const AppRoutes = () => {
         <Route index element={<Navigate to="/missions" replace />} />
         <Route path="/missions" element={<MissionsPage />} />
         <Route path="/employees" element={<EmployeesPage />} />
+        <Route path="/users" element={user.role === 'admin' ? <UsersPage /> : <Navigate to="/missions" replace />} />
       </Route>
       <Route path="*" element={<Navigate to="/missions" replace />} />
     </Routes>

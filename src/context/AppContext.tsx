@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { Employee, Mission, Notification } from '../types';
 
 interface AppContextType {
@@ -31,6 +31,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [searchTerm, setSearchTerm] = useState("");
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const latestMissionFetchId = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -68,11 +69,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const fetchMissions = async () => {
+    const requestId = ++latestMissionFetchId.current;
     try {
       const res = await fetch("/api/missions");
+      if (!res.ok) throw new Error("Failed to fetch missions");
       const data = await res.json();
-      
-      setMissions(data);
+
+      if (requestId === latestMissionFetchId.current) {
+        setMissions(data);
+      }
     } catch (e) {
       console.error(e);
     }

@@ -16,7 +16,8 @@ export const EmployeesPage = () => {
   const { 
     employees, 
     refreshData, 
-    searchTerm
+    searchTerm,
+    user
   } = useApp();
 
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
@@ -519,8 +520,13 @@ export const EmployeesPage = () => {
                       <input type="text" placeholder="المنصب الوظيفي" value={empForm.position} onChange={(e) => setEmpForm(p => ({ ...p, position: e.target.value }))} className="w-full bg-obat-gray border border-transparent rounded-xl p-3 text-sm focus:ring-1 focus:ring-obat-blue focus:bg-white outline-none transition-all" />
                     </div>
                     <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-gray-500 pr-1">القسم / المصالح</label>
-                      <input type="text" placeholder="اسم القسم" value={empForm.department} onChange={(e) => setEmpForm(p => ({ ...p, department: e.target.value }))} className="w-full bg-obat-gray border border-transparent rounded-xl p-3 text-sm focus:ring-1 focus:ring-obat-blue focus:bg-white outline-none transition-all" />
+                      <label className="text-xs font-bold text-gray-500 pr-1">المركز / المؤسسة</label>
+                      <select value={empForm.department} onChange={(e) => setEmpForm(p => ({ ...p, department: e.target.value }))} className="w-full bg-obat-gray border border-transparent rounded-xl p-3 text-sm focus:ring-1 focus:ring-obat-blue focus:bg-white outline-none transition-all">
+                        <option value="">اختر المركز</option>
+                        {(user?.sectors || []).map((sector: string) => (
+                          <option key={sector} value={sector}>{sector}</option>
+                        ))}
+                      </select>
                     </div>
                     <div className="space-y-1.5">
                       <label className="text-xs font-bold text-gray-500 pr-1">رقم التسجيل المكتبي</label>

@@ -1,4 +1,5 @@
 import { QRCodeSVG } from "qrcode.react";
+import { createPortal } from "react-dom";
 import { Mission } from "../../types";
 
 const formatDate = (value?: string) => {
@@ -19,7 +20,77 @@ const getTransportLabel = (transportMode?: string) => {
   }
 };
 
-export const MissionA4 = ({ mission }: { mission: Partial<Mission> }) => {
+export const MissionA4 = ({ missions }: { missions: Partial<Mission>[] }) => {
+  return createPortal(
+      <div
+        id="mission-print-root"
+        className="fixed inset-0 z-[300] flex flex-col items-center overflow-auto bg-white"
+      >
+      <style>{`
+        @page {
+          size: A4 portrait;
+          margin: 0;
+        }
+
+        @media print {
+          html, body {
+            width: 210mm !important;
+            min-height: 297mm !important;
+            height: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+          }
+
+          body > *:not(#mission-print-root) {
+            display: none !important;
+          }
+
+          #mission-print-root {
+            position: static !important;
+            right: auto !important;
+            bottom: auto !important;
+            display: block !important;
+            width: 210mm !important;
+            height: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: visible !important;
+            background: #fff !important;
+          }
+
+          #mission-print-root .mission-print-page {
+            box-sizing: border-box !important;
+            width: 210mm !important;
+            height: 297mm !important;
+            margin: 0 !important;
+            border: 0 !important;
+            overflow: hidden !important;
+            box-shadow: none !important;
+            page-break-after: always;
+            break-after: page;
+            print-color-adjust: exact;
+            -webkit-print-color-adjust: exact;
+          }
+
+          #mission-print-root .mission-print-page:last-child {
+            page-break-after: auto;
+            break-after: auto;
+          }
+        }
+      `}</style>
+        {missions.map((mission) => (
+          <MissionA4Page
+            key={mission.id || mission.reference || mission.employeeName}
+            mission={mission}
+          />
+        ))}
+      </div>
+    , document.body
+  );
+};
+
+const MissionA4Page = ({ mission }: { mission: Partial<Mission> }) => {
   const issueDate = formatDate(mission.createdAt || mission.startDate);
   const qrData = JSON.stringify({
     reference: mission.reference,
@@ -46,60 +117,8 @@ export const MissionA4 = ({ mission }: { mission: Partial<Mission> }) => {
   ];
 
   return (
-    <>
-      <style>{`
-        @page {
-          size: A4 portrait;
-          margin: 0;
-        }
-
-        @media print {
-          html, body, #root {
-            width: 210mm !important;
-            height: 297mm !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            overflow: hidden !important;
-          }
-
-          body * {
-            visibility: hidden !important;
-          }
-
-          #mission-print-root,
-          #mission-print-root * {
-            visibility: visible !important;
-          }
-
-          #mission-print-root {
-            position: fixed !important;
-            inset: 0 !important;
-            width: 210mm !important;
-            height: 297mm !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #fff !important;
-          }
-
-          #mission-card {
-            box-sizing: border-box !important;
-            width: 210mm !important;
-            height: 297mm !important;
-            margin: 0 !important;
-            border: 0 !important;
-            box-shadow: none !important;
-            print-color-adjust: exact;
-            -webkit-print-color-adjust: exact;
-          }
-        }
-      `}</style>
-      <div
-        id="mission-print-root"
-        className="fixed inset-0 z-[300] flex items-start justify-center overflow-auto bg-white"
-      >
         <article
-          id="mission-card"
-          className="box-border flex h-[297mm] w-[210mm] shrink-0 flex-col overflow-hidden bg-white px-[13mm] py-[10mm] font-sans text-slate-950 shadow-2xl"
+          className="mission-print-page box-border flex h-[297mm] w-[210mm] shrink-0 flex-col overflow-hidden bg-white px-[13mm] py-[10mm] font-sans text-slate-950 shadow-2xl"
           dir="rtl"
         >
           <header className="shrink-0">
@@ -182,7 +201,5 @@ export const MissionA4 = ({ mission }: { mission: Partial<Mission> }) => {
             المؤسسة الجزائرية للمياه — وحدة المدية
           </footer>
         </article>
-      </div>
-    </>
   );
 };
