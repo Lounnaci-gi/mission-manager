@@ -9,6 +9,7 @@ import {
   Activity,
   CheckCircle2,
   XCircle,
+  Search,
   ChevronUp,
   ChevronDown
 } from 'lucide-react';
@@ -69,6 +70,7 @@ export const MissionsPage = () => {
     missions, 
     refreshData, 
     searchTerm,
+    setSearchTerm,
     setLoading
   } = useApp();
 
@@ -167,10 +169,12 @@ export const MissionsPage = () => {
   ].filter(filter => filter !== "all").length;
 
   const filteredEmployeesForMissions = useMemo(() => {
+    const normalizedSearch = String(searchTerm || '').toLowerCase();
     return missionEligibleEmployees.filter(
       (emp) =>
-        (emp.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          emp.department.toLowerCase().includes(searchTerm.toLowerCase())) &&
+        (String(emp.name || '').toLowerCase().includes(normalizedSearch) ||
+          String(emp.registrationNumber || '').toLowerCase().includes(normalizedSearch) ||
+          String(emp.department || '').toLowerCase().includes(normalizedSearch)) &&
         (employeeDeptFilter === "all" || emp.department === employeeDeptFilter) &&
         (employeePositionFilter === "all" || emp.position === employeePositionFilter) &&
         (employeeStatusFilter === "all" || emp.status === employeeStatusFilter),
@@ -215,10 +219,11 @@ export const MissionsPage = () => {
   const filteredMissions = useMemo(() => {
     return missions
       .filter((m) => {
+        const normalizedSearch = String(searchTerm || '').toLowerCase();
         const matchesSearch =
-          m.employeeName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          m.reference.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          m.nature.toLowerCase().includes(searchTerm.toLowerCase());
+          String(m.employeeName || '').toLowerCase().includes(normalizedSearch) ||
+          String(m.reference || '').toLowerCase().includes(normalizedSearch) ||
+          String(m.nature || '').toLowerCase().includes(normalizedSearch);
 
         const matchesStatus =
           historyStatusFilter === "all" || m.status === historyStatusFilter;
@@ -592,7 +597,17 @@ export const MissionsPage = () => {
                   <h3 className="text-lg font-bold text-obat-dark tracking-tight">الخطوة 1: اختيار الموظفين</h3>
                   <p className="text-xs text-gray-400 font-bold">حدد الموظفين المعنيين بهذه المهمة الرسمية</p>
                 </div>
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="relative w-64">
+                    <Search className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                    <input
+                      type="search"
+                      value={searchTerm}
+                      onChange={(event) => setSearchTerm(event.target.value)}
+                      placeholder="الاسم أو رقم التسجيل"
+                      className="h-11 w-full rounded-xl border border-obat-border bg-obat-gray py-2.5 pl-3 pr-10 text-xs font-bold outline-none transition-all focus:border-obat-blue focus:bg-white focus:ring-1 focus:ring-obat-blue"
+                    />
+                  </div>
                   <button
                     onClick={() => setShowEmployeeFilters(!showEmployeeFilters)}
                     className={`px-5 py-3 rounded-xl text-sm font-bold flex items-center gap-2 transition-all border ${
@@ -748,6 +763,7 @@ export const MissionsPage = () => {
                             </div>
                           </div>
                         </th>
+                        <th className="px-6 py-4 text-xs font-black text-gray-500 uppercase tracking-wider text-right">رقم التسجيل</th>
                         <th className="px-6 py-4 text-xs font-black text-gray-500 uppercase tracking-wider text-right">الحالة</th>
                       </tr>
                     </thead>
@@ -790,6 +806,7 @@ export const MissionsPage = () => {
                           </td>
                           <td className="px-6 py-4 text-xs font-bold text-gray-500">{emp.position}</td>
                           <td className="px-6 py-4 text-xs font-bold text-gray-500">{emp.department}</td>
+                          <td className="px-6 py-4 text-xs font-mono font-bold text-gray-500">{emp.registrationNumber}</td>
                           <td className="px-6 py-4">
                             {emp.status === "on_leave" ? (
                               <span className="px-3 py-1 bg-amber-50 text-amber-600 rounded-full text-[10px] font-black">في عطلة</span>
@@ -801,7 +818,7 @@ export const MissionsPage = () => {
                       ))}
                       {filteredEmployeesForMissions.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="px-6 py-10 text-center text-gray-400 font-bold text-sm">
+                          <td colSpan={6} className="px-6 py-10 text-center text-gray-400 font-bold text-sm">
                             لا يوجد موظفون يطابقون البحث
                           </td>
                         </tr>
@@ -1112,12 +1129,14 @@ export const MissionsPage = () => {
           </div>
 
           <div className="overflow-x-auto rounded-2xl border border-obat-border bg-white">
-            <table className="w-full min-w-[800px] border-collapse text-right">
+            <table className="w-full min-w-[1120px] border-collapse text-right">
               <thead>
                 <tr className="border-b border-obat-border bg-obat-gray/50">
                   <th className="px-5 py-4 text-xs font-black text-gray-500">المركز / المؤسسة</th>
                   <th className="px-5 py-4 text-xs font-black text-gray-500">عدد أوامر المهمة</th>
+                  <th className="px-5 py-4 text-xs font-black text-gray-500">النوع</th>
                   <th className="px-5 py-4 text-xs font-black text-gray-500">الفترة</th>
+                  <th className="px-5 py-4 text-xs font-black text-gray-500">الحالة</th>
                   <th className="px-5 py-4 text-xs font-black text-gray-500">الإجراءات</th>
                 </tr>
               </thead>
@@ -1126,39 +1145,80 @@ export const MissionsPage = () => {
                 const missionPeriods = [...new Set(departmentMissions.map(getMissionPeriodLabel))];
                 return (
                   <tbody key={department} className="divide-y divide-obat-border">
-                    <tr className="hover:bg-obat-gray/20">
+                    <tr
+                      onClick={() => setExpandedDepartment(isExpanded ? null : department)}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setExpandedDepartment(isExpanded ? null : department);
+                        }
+                      }}
+                      tabIndex={0}
+                      aria-expanded={isExpanded}
+                      className="cursor-pointer hover:bg-obat-gray/20 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-obat-blue/40"
+                    >
                       <td className="px-5 py-4 text-sm font-bold text-obat-dark">{department}</td>
                       <td className="px-5 py-4 text-sm font-semibold text-gray-600">{departmentMissions.length}</td>
+                      <td className="px-5 py-4">
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { type: "monthly", label: "شهرية", className: "bg-blue-50 text-blue-700" },
+                            { type: "special", label: "خاصة", className: "bg-violet-50 text-violet-700" },
+                          ].map(({ type, label, className }) => {
+                            const count = departmentMissions.filter(mission => mission.type === type).length;
+                            return count > 0 ? (
+                              <span key={type} className={`whitespace-nowrap rounded px-2 py-1 text-[10px] font-bold ${className}`}>
+                                {label}: {count}
+                              </span>
+                            ) : null;
+                          })}
+                        </div>
+                      </td>
                       <td className="px-5 py-4 text-sm text-gray-600">{missionPeriods.join("، ")}</td>
+                      <td className="px-5 py-4">
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { status: "planned", label: "مخطط لها", className: "bg-amber-50 text-amber-700" },
+                            { status: "active", label: "قيد التنفيذ", className: "bg-sky-50 text-sky-700" },
+                            { status: "completed", label: "منتهية", className: "bg-emerald-50 text-emerald-700" },
+                            { status: "cancelled", label: "ملغاة", className: "bg-red-50 text-red-700" },
+                          ].map(({ status, label, className }) => {
+                            const count = departmentMissions.filter(mission => mission.status === status).length;
+                            return count > 0 ? (
+                              <span key={status} className={`whitespace-nowrap rounded px-2 py-1 text-[10px] font-bold ${className}`}>
+                                {label}: {count}
+                              </span>
+                            ) : null;
+                          })}
+                        </div>
+                      </td>
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-2">
                           <button
-                            onClick={() => handlePrint(departmentMissions)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handlePrint(departmentMissions);
+                            }}
                             title="طباعة جميع أوامر هذا المركز"
                             className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold text-obat-blue hover:bg-obat-blue/5"
                           >
                             <Printer className="h-4 w-4" />
                             طباعة الأوامر
                           </button>
-                          <button
-                            onClick={() => setExpandedDepartment(isExpanded ? null : department)}
-                            aria-expanded={isExpanded}
-                            className="inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold text-gray-500 hover:bg-gray-50"
-                          >
-                            {isExpanded ? "إخفاء الأوامر" : "عرض الأوامر"}
-                            <ChevronDown className={`h-4 w-4 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
-                          </button>
                         </div>
                       </td>
                     </tr>
                     {isExpanded && (
                       <tr>
-                        <td colSpan={4} className="bg-gray-50/70 p-4">
+                        <td colSpan={6} className="bg-gray-50/70 p-4">
                           <div className="overflow-x-auto rounded-lg border border-obat-border bg-white">
-                            <table className="w-full min-w-[800px] border-collapse text-right">
+                            <table className="w-full min-w-[1050px] border-collapse text-right">
                               <thead>
                                 <tr className="border-b border-obat-border bg-obat-gray/40">
                                   <th className="px-4 py-3 text-[11px] font-black text-gray-500">رقم الأمر</th>
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">الاسم واللقب</th>
+                                  <th className="px-4 py-3 text-[11px] font-black text-gray-500">الوظيفة</th>
                                   <th className="px-4 py-3 text-[11px] font-black text-gray-500">النوع</th>
                                   <th className="px-4 py-3 text-[11px] font-black text-gray-500">طبيعة المهمة</th>
                                   <th className="px-4 py-3 text-[11px] font-black text-gray-500">الفترة</th>
@@ -1170,6 +1230,8 @@ export const MissionsPage = () => {
                                 {departmentMissions.map(mission => (
                                   <tr key={mission.id}>
                                     <td className="px-4 py-3 text-xs font-mono text-gray-600">{mission.reference}</td>
+                                    <td className="px-4 py-3 text-xs font-bold text-obat-dark">{String(mission.employeeName || "—")}</td>
+                                    <td className="px-4 py-3 text-xs text-gray-600">{String(mission.employeePosition || "—")}</td>
                                     <td className="px-4 py-3 text-xs text-gray-600">{mission.type === "monthly" ? "شهرية" : "خاصة"}</td>
                                     <td className="px-4 py-3 text-xs text-gray-600">{mission.nature}</td>
                                     <td className="px-4 py-3 text-xs text-gray-600">{getMissionPeriodLabel(mission)}</td>
@@ -1212,7 +1274,7 @@ export const MissionsPage = () => {
               {missionsByDepartment.length === 0 && (
                 <tbody>
                   <tr>
-                    <td colSpan={3} className="px-5 py-10 text-center text-sm font-bold text-gray-400">لا توجد مهمات مطابقة للفلاتر المحددة</td>
+                    <td colSpan={6} className="px-5 py-10 text-center text-sm font-bold text-gray-400">لا توجد مهمات مطابقة للفلاتر المحددة</td>
                   </tr>
                 </tbody>
               )}

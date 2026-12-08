@@ -68,9 +68,10 @@ export const EmployeesPage = () => {
   const filteredEmployeesForManagement = useMemo(() => {
     return employees.filter(
       (emp) => {
-        const matchesSearch = emp.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                            emp.department.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                            emp.registrationNumber.toLowerCase().includes(searchTerm.toLowerCase());
+        const normalizedSearch = String(searchTerm || '').toLowerCase();
+        const matchesSearch = String(emp.name || '').toLowerCase().includes(normalizedSearch) ||
+                            String(emp.department || '').toLowerCase().includes(normalizedSearch) ||
+                            String(emp.registrationNumber || '').toLowerCase().includes(normalizedSearch);
         
         const matchesDept = filterDept === "all" || emp.department === filterDept;
         const matchesPos = filterPos === "all" || emp.position === filterPos;
