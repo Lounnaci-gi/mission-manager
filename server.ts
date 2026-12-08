@@ -679,6 +679,64 @@ async function startServer() {
   });
 
   // --- Mission Routes ---
+  app.get('/api/missions/natures', async (_req, res) => {
+    const natures = await db.prepare(
+      'SELECT name FROM mission_natures ORDER BY name COLLATE NOCASE ASC'
+    ).all();
+    res.json(natures.map((nature: any) => nature.name));
+  });
+
+  app.get('/api/missions/transports', async (_req, res) => {
+    const transports = await db.prepare(
+      'SELECT name FROM mission_transports ORDER BY name COLLATE NOCASE ASC'
+    ).all();
+    res.json(transports.map((transport: any) => transport.name));
+  });
+
+  app.post('/api/missions/transports', async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name || name.length > 300) {
+      res.status(400).json({ error: 'Invalid mission transport' });
+      return;
+    }
+
+    const existing = await db.prepare(
+      'SELECT 1 FROM mission_transports WHERE LOWER(name) = LOWER(?)'
+    ).get(name);
+    if (existing) {
+      res.status(409).json({ error: 'Mission transport already exists' });
+      return;
+    }
+
+    await db.prepare('INSERT INTO mission_transports (name) VALUES (?)').run(name);
+    const transports = await db.prepare(
+      'SELECT name FROM mission_transports ORDER BY name COLLATE NOCASE ASC'
+    ).all();
+    res.status(201).json(transports.map((transport: any) => transport.name));
+  });
+
+  app.post('/api/missions/natures', async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    if (!name || name.length > 300) {
+      res.status(400).json({ error: 'Invalid mission nature' });
+      return;
+    }
+
+    const existing = await db.prepare(
+      'SELECT 1 FROM mission_natures WHERE LOWER(name) = LOWER(?)'
+    ).get(name);
+    if (existing) {
+      res.status(409).json({ error: 'Mission nature already exists' });
+      return;
+    }
+
+    await db.prepare('INSERT INTO mission_natures (name) VALUES (?)').run(name);
+    const natures = await db.prepare(
+      'SELECT name FROM mission_natures ORDER BY name COLLATE NOCASE ASC'
+    ).all();
+    res.status(201).json(natures.map((nature: any) => nature.name));
+  });
+
   app.get('/api/missions', async (req, res) => {
     const sectors = getAuthenticatedUser(res).sectors;
     if (sectors.length === 0) {

@@ -126,7 +126,35 @@ export const MissionsPage = () => {
 
   const [printingMissions, setPrintingMissions] = useState<Mission[] | null>(null);
   const [isCustomTransport, setIsCustomTransport] = useState(false);
+  const [customTransportOptions, setCustomTransportOptions] = useState<string[]>([]);
   const [isCustomNature, setIsCustomNature] = useState(false);
+  const [customNatureOptions, setCustomNatureOptions] = useState<string[]>([]);
+
+  useEffect(() => {
+    fetch('/api/missions/transports')
+      .then((response) => {
+        if (!response.ok) throw new Error('Failed to load mission transports');
+        return response.json();
+      })
+      .then((transports: unknown) => {
+        if (Array.isArray(transports)) {
+          setCustomTransportOptions(transports.filter((transport): transport is string => typeof transport === 'string'));
+        }
+      })
+      .catch((error) => console.error(error));
+
+    fetch('/api/missions/natures')
+      .then((response) => {
+        if (!response.ok) throw new Error('Failed to load mission natures');
+        return response.json();
+      })
+      .then((natures: unknown) => {
+        if (Array.isArray(natures)) {
+          setCustomNatureOptions(natures.filter((nature): nature is string => typeof nature === 'string'));
+        }
+      })
+      .catch((error) => console.error(error));
+  }, []);
 
   useEffect(() => {
     if (!printingMissions?.length) return;
@@ -942,6 +970,9 @@ export const MissionsPage = () => {
                     <option value="معاينة ميدانية">معاينة ميدانية</option>
                     <option value="استلام معدات">استلام معدات</option>
                     <option value="تكوين / تدريب">تكوين / تدريب</option>
+                    {customNatureOptions.map((nature) => (
+                      <option key={nature} value={nature}>{nature}</option>
+                    ))}
                     <option value="other">طبيعة أخرى...</option>
                   </select>
                   
@@ -957,6 +988,37 @@ export const MissionsPage = () => {
                         className="w-full bg-obat-gray border border-transparent rounded-xl p-4 text-sm focus:ring-1 focus:ring-obat-blue focus:bg-white outline-none transition-all resize-none"
                         placeholder="أدخل تفاصيل المهمة هنا..."
                       />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const customNature = missionData.nature?.trim();
+                          if (!customNature) return;
+                          try {
+                            const response = await fetch('/api/missions/natures', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ name: customNature }),
+                            });
+                            if (response.status === 409) {
+                              setMissionData((prev) => ({ ...prev, nature: customNature }));
+                              setIsCustomNature(false);
+                              return;
+                            }
+                            if (!response.ok) throw new Error('Failed to save mission nature');
+                            const natures = await response.json() as string[];
+                            setCustomNatureOptions(natures);
+                            setMissionData((prev) => ({ ...prev, nature: customNature }));
+                            setIsCustomNature(false);
+                          } catch (error) {
+                            console.error(error);
+                            await Swal.fire('خطأ!', 'تعذر حفظ طبيعة المهمة في قاعدة البيانات', 'error');
+                          }
+                        }}
+                        disabled={!missionData.nature?.trim()}
+                        className="mt-2 rounded-lg border border-obat-border bg-white px-4 py-2 text-xs font-bold text-obat-blue transition-all hover:bg-obat-blue/5 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        إضافة الطبيعة إلى القائمة
+                      </button>
                     </motion.div>
                   )}
                 </div>
@@ -1043,6 +1105,9 @@ export const MissionsPage = () => {
                     <option value="service_car">سيارة</option>
                     <option value="train">قطار</option>
                     <option value="plane">طائرة</option>
+                    {customTransportOptions.map((transport) => (
+                      <option key={transport} value={transport}>{transport}</option>
+                    ))}
                     <option value="other">وسيلة أخرى...</option>
                   </select>
                   
@@ -1058,6 +1123,37 @@ export const MissionsPage = () => {
                         onChange={(e) => setMissionData((p) => ({ ...p, transportMode: e.target.value }))}
                         className="w-full bg-obat-gray border border-transparent rounded-xl p-3 text-sm focus:ring-1 focus:ring-obat-blue focus:bg-white outline-none transition-all"
                       />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const customTransport = missionData.transportMode?.trim();
+                          if (!customTransport) return;
+                          try {
+                            const response = await fetch('/api/missions/transports', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ name: customTransport }),
+                            });
+                            if (response.status === 409) {
+                              setMissionData((prev) => ({ ...prev, transportMode: customTransport }));
+                              setIsCustomTransport(false);
+                              return;
+                            }
+                            if (!response.ok) throw new Error('Failed to save mission transport');
+                            const transports = await response.json() as string[];
+                            setCustomTransportOptions(transports);
+                            setMissionData((prev) => ({ ...prev, transportMode: customTransport }));
+                            setIsCustomTransport(false);
+                          } catch (error) {
+                            console.error(error);
+                            await Swal.fire('خطأ!', 'تعذر حفظ وسيلة النقل في قاعدة البيانات', 'error');
+                          }
+                        }}
+                        disabled={!missionData.transportMode?.trim()}
+                        className="mt-2 rounded-lg border border-obat-border bg-white px-4 py-2 text-xs font-bold text-obat-blue transition-all hover:bg-obat-blue/5 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        إضافة وسيلة النقل إلى القائمة
+                      </button>
                     </motion.div>
                   )}
                 </div>
