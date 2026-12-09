@@ -19,9 +19,69 @@ const sessionTtlSeconds = 8 * 60 * 60;
 const sessions = new Map<string, { user: AuthUser; expiresAt: number }>();
 const sessionCookieSecure = process.env.SESSION_COOKIE_SECURE === 'true';
 const missionStatuses = ['planned', 'active', 'completed', 'cancelled'] as const;
+const employeeStatuses = ['available', 'on_mission', 'on_leave', 'inactive'] as const;
+const builtInMissionNatures = [
+  'توصيل وثائق إدارية',
+  'حضور اجتماع عمل',
+  'معاينة ميدانية',
+  'استلام معدات',
+  'تكوين / تدريب',
+] as const;
+const builtInTransportModes = ['service_car', 'train', 'plane'] as const;
+const employeeOptionalFieldLimits = {
+  email: 320,
+  avatar: 10 * 1024 * 1024,
+  address: 2000,
+  gender: 32,
+  blood_group: 32,
+  phone: 50,
+  birth_date: 32,
+  hire_date: 32,
+} as const;
+
+const parseEmployeeBody = (body: unknown) => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+
+  const data = body as Record<string, unknown>;
+  const name = typeof data.name === 'string' ? data.name.trim() : '';
+  const position = typeof data.position === 'string' ? data.position.trim() : '';
+  const department = typeof data.department === 'string' ? data.department.trim() : '';
+
+  if (!name || name.length > 200 || !position || position.length > 200 || !department || department.length > 128) {
+    return null;
+  }
+
+  for (const [field, maxLength] of Object.entries(employeeOptionalFieldLimits)) {
+    const value = data[field];
+    if (value !== undefined && (typeof value !== 'string' || value.length > maxLength)) return null;
+  }
+  if (data.status !== undefined && (
+    typeof data.status !== 'string' || !employeeStatuses.includes(data.status as typeof employeeStatuses[number])
+  )) {
+    return null;
+  }
+
+  return {
+    name,
+    position,
+    department,
+    email: data.email as string | undefined,
+    avatar: data.avatar as string | undefined,
+    address: data.address as string | undefined,
+    gender: data.gender as string | undefined,
+    blood_group: data.blood_group as string | undefined,
+    phone: data.phone as string | undefined,
+    birth_date: data.birth_date as string | undefined,
+    hire_date: data.hire_date as string | undefined,
+    status: data.status as typeof employeeStatuses[number] | undefined,
+    missionEligible: data.missionEligible === false ? false : true,
+  };
+};
+
 const loginRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 5,
+  skipSuccessfulRequests: true,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   handler: (_req, res) => res.status(429).json({ error: 'Too many login attempts. Please try again later.' }),
@@ -97,6 +157,9 @@ const getUserSectors = (user: any): string[] => {
 async function startServer() {
 
   const app = express();
+  if (process.env.TRUST_PROXY !== undefined) {
+    app.set('trust proxy', Number(process.env.TRUST_PROXY));
+  }
   const PORT = Number(process.env.PORT) || 3001;
   const HOST = process.env.APP_HOST || '127.0.0.1';
 
@@ -275,7 +338,7 @@ async function startServer() {
     const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
     const password = req.body.password;
 
-    if (!email || typeof password !== 'string' || !password || Buffer.byteLength(password, 'utf8') > 72) {
+    if (!email || typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password, 'utf8') > 72) {
       res.status(400).json({ error: 'Invalid registration data' });
       return;
     }
@@ -617,16 +680,13 @@ async function startServer() {
   });
 
   app.post('/api/employees', async (req, res) => {
-    const body = req.body;
-    const name = typeof body?.name === 'string' ? body.name.trim() : '';
-    const position = typeof body?.position === 'string' ? body.position.trim() : '';
-    const department = typeof body?.department === 'string' ? body.department.trim() : '';
-    if (!name || name.length > 200 || !position || position.length > 200 || !department || department.length > 128) {
+    const employee = parseEmployeeBody(req.body);
+    if (!employee) {
       res.status(400).json({ error: 'Invalid employee data' });
       return;
     }
 
-    const { email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible } = body;
+    const { name, position, department, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible, status } = employee;
 
     const user = getAuthenticatedUser(res);
     const sector: any = await db.prepare('SELECT id FROM sectors WHERE name = ?').get(department);
@@ -637,14 +697,20 @@ async function startServer() {
 
     const id = randomBytes(16).toString('hex');
     await db.prepare(`
-      INSERT INTO employees (id, name, position, sector_id, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, mission_eligible) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, name, position, sector.id, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible === false ? 0 : 1);
+      INSERT INTO employees (id, name, position, sector_id, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, mission_eligible, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, name, position, sector.id, email, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible ? 1 : 0, status ?? 'available');
     res.json({ id, name });
   });
 
   app.put('/api/employees/:id', async (req, res) => {
-    const { name, position, department, email, status, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible } = req.body;
+    const employee = parseEmployeeBody(req.body);
+    if (!employee) {
+      res.status(400).json({ error: 'Invalid employee data' });
+      return;
+    }
+
+    const { name, position, department, email, status, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible } = employee;
 
     const user = getAuthenticatedUser(res);
     if (!await canAccessEmployee(req.params.id, user)) {
@@ -662,10 +728,10 @@ async function startServer() {
 
     await db.prepare(`
       UPDATE employees 
-      SET name = ?, position = ?, sector_id = ?, email = ?, status = ?, avatar = ?, 
+      SET name = ?, position = ?, sector_id = ?, email = ?, status = COALESCE(?, status), avatar = ?,
           address = ?, gender = ?, blood_group = ?, phone = ?, birth_date = ?, hire_date = ?, mission_eligible = ? 
       WHERE id = ?
-    `).run(name, position, sector.id, email, status, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible === false ? 0 : 1, req.params.id);
+    `).run(name, position, sector.id, email, status ?? null, avatar, address, gender, blood_group, phone, birth_date, hire_date, missionEligible ? 1 : 0, req.params.id);
     res.json({ success: true });
   });
 
@@ -771,8 +837,11 @@ async function startServer() {
 
   app.post('/api/missions', async (req, res) => {
     const body = req.body;
-    const { employeeId, type, nature, locations, transportMode, startDate, endDate, isIndefinite, status, reference, notes, createdAt } = body || {};
+    const { employeeId, type, nature, locations, transportMode, startDate, endDate, isIndefinite, status, reference, notes } = body || {};
     const user = getAuthenticatedUser(res);
+    const normalizedNature = typeof nature === 'string' ? nature.trim() : '';
+    const normalizedTransportMode = typeof transportMode === 'string' ? transportMode.trim() : '';
+    const normalizedReference = typeof reference === 'string' ? reference.trim() : '';
     const isValidDate = (value: unknown): value is string => {
       if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
       const date = new Date(`${value}T00:00:00.000Z`);
@@ -782,7 +851,12 @@ async function startServer() {
     if (
       (typeof type !== 'string' || !['monthly', 'special'].includes(type)) ||
       typeof employeeId !== 'string' || !employeeId ||
-      !Array.isArray(locations) || !locations.every((location: unknown) => typeof location === 'string') ||
+      !normalizedNature || normalizedNature.length > 300 ||
+      !normalizedTransportMode || normalizedTransportMode.length > 300 ||
+      !normalizedReference || normalizedReference.length > 100 ||
+      (notes !== undefined && (typeof notes !== 'string' || notes.length > 10000)) ||
+      !Array.isArray(locations) || locations.length > 20 ||
+      !locations.every((location: unknown) => typeof location === 'string' && location.length <= 300) ||
       (isIndefinite !== undefined && typeof isIndefinite !== 'boolean') ||
       (status !== undefined && (typeof status !== 'string' || !missionStatuses.includes(status as typeof missionStatuses[number]))) ||
       !isValidDate(startDate) ||
@@ -790,6 +864,26 @@ async function startServer() {
       (!isIndefinite && startDate > endDate)
     ) {
       return res.status(400).json({ error: 'بيانات نوع المهمة أو تواريخها غير صالحة.' });
+    }
+
+    const isBuiltInNature = builtInMissionNatures.some((value) => value.toLowerCase() === normalizedNature.toLowerCase());
+    if (!isBuiltInNature) {
+      const savedNature = await db.prepare(
+        'SELECT 1 FROM mission_natures WHERE LOWER(name) = LOWER(?)'
+      ).get(normalizedNature);
+      if (!savedNature) {
+        return res.status(400).json({ error: 'بيانات نوع المهمة أو تواريخها غير صالحة.' });
+      }
+    }
+
+    const isBuiltInTransport = builtInTransportModes.some((value) => value.toLowerCase() === normalizedTransportMode.toLowerCase());
+    if (!isBuiltInTransport) {
+      const savedTransport = await db.prepare(
+        'SELECT 1 FROM mission_transports WHERE LOWER(name) = LOWER(?)'
+      ).get(normalizedTransportMode);
+      if (!savedTransport) {
+        return res.status(400).json({ error: 'بيانات نوع المهمة أو تواريخها غير صالحة.' });
+      }
     }
 
     const employee: any = await db.prepare(`
@@ -842,8 +936,8 @@ async function startServer() {
                    ELSE COALESCE(NULLIF(end_date, ''), '9999-12-31') END >= ?
       )
     `).run(
-      missionId, employeeId, employee.name, employee.position, type, nature, JSON.stringify(locations), transportMode,
-      startDate, endDate, isIndefinite ? 1 : 0, status || 'planned', reference, notes, createdAt || new Date().toISOString(),
+      missionId, employeeId, employee.name, employee.position, type, normalizedNature, JSON.stringify(locations), normalizedTransportMode,
+      startDate, endDate, isIndefinite ? 1 : 0, status || 'planned', normalizedReference, notes, new Date().toISOString(),
       type, employeeId, isIndefinite ? '9999-12-31' : endDate, startDate,
     );
 
