@@ -25,6 +25,28 @@ const getMonthRange = (date: Date) => ({
   endDate: format(endOfMonth(date), "yyyy-MM-dd"),
 });
 
+const builtInMissionNatures = [
+  "توصيل وثائق إدارية",
+  "حضور اجتماع عمل",
+  "معاينة ميدانية",
+  "استلام معدات",
+  "تكوين / تدريب",
+];
+const builtInTransportModes = ["service_car", "train", "plane"];
+
+const saveMissionOption = async (endpoint: string, name: string) => {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (response.status === 409) return;
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(typeof error?.error === "string" ? error.error : "Failed to save mission option");
+  }
+};
+
 const dateRangesOverlap = (
   startA: string,
   endA: string | undefined,
@@ -86,6 +108,7 @@ export const MissionsPage = () => {
     status: "planned",
     notes: "",
   });
+  const [locationsInput, setLocationsInput] = useState("");
 
   // Update mission type if param changes when in "create" tab
   useEffect(() => {
@@ -301,12 +324,20 @@ export const MissionsPage = () => {
       await Swal.fire('تنبيه', 'الرجاء اختيار موظف واحد على الأقل', 'warning');
       return;
     }
-    if (!missionData.nature) {
+    if (!missionData.nature?.trim()) {
       await Swal.fire('تنبيه', 'الرجاء إدخال طبيعة المهمة', 'warning');
       return;
     }
     if (!missionData.startDate) {
       await Swal.fire('تنبيه', 'الرجاء تحديد تاريخ البدء', 'warning');
+      return;
+    }
+    if (!missionData.locations?.some((location) => location.trim())) {
+      await Swal.fire('تنبيه', 'الرجاء إدخال الوجهات', 'warning');
+      return;
+    }
+    if (!missionData.transportMode?.trim()) {
+      await Swal.fire('تنبيه', 'الرجاء تحديد وسيلة النقل', 'warning');
       return;
     }
     if (!missionData.isIndefinite) {
@@ -363,6 +394,22 @@ export const MissionsPage = () => {
 
     setLoading(true);
     try {
+      const nature = missionData.nature?.trim() || "";
+      const transportMode = missionData.transportMode?.trim() || "";
+      const isBuiltInNature = builtInMissionNatures.some((value) => value.toLowerCase() === nature.toLowerCase());
+      const isBuiltInTransport = builtInTransportModes.some((value) => value.toLowerCase() === transportMode.toLowerCase());
+
+      if (!isBuiltInNature) {
+        await saveMissionOption("/api/missions/natures", nature);
+        setCustomNatureOptions((previous) => previous.includes(nature) ? previous : [...previous, nature]);
+      }
+      if (!isBuiltInTransport) {
+        await saveMissionOption("/api/missions/transports", transportMode);
+        setCustomTransportOptions((previous) => previous.includes(transportMode) ? previous : [...previous, transportMode]);
+      }
+      setIsCustomNature(false);
+      setIsCustomTransport(false);
+
       const currentYear = new Date().getFullYear();
       const currentYearMissions = missions.filter(m => m.reference && m.reference.endsWith(`/${currentYear}`));
       
@@ -390,6 +437,8 @@ export const MissionsPage = () => {
         const createdAt = new Date().toISOString();
         const newMission = {
           ...missionData,
+          nature,
+          transportMode,
           ...missionDates,
           isIndefinite: missionData.type === "monthly" ? false : missionData.isIndefinite,
           id,
@@ -418,7 +467,8 @@ export const MissionsPage = () => {
           return;
         }
         if (!response.ok) {
-          throw new Error('Failed to create mission');
+          const error = await response.json().catch(() => null);
+          throw new Error(typeof error?.error === 'string' ? error.error : 'Failed to create mission');
         }
         const savedMission = await response.json() as { id?: string };
         if (typeof savedMission.id !== 'string' || !savedMission.id) {
@@ -440,7 +490,8 @@ export const MissionsPage = () => {
       }
     } catch (error) {
       console.error(error);
-      await Swal.fire('خطأ!', 'حدث خطأ أثناء حفظ المهمة', 'error');
+      const message = error instanceof Error ? error.message : 'حدث خطأ أثناء حفظ المهمة';
+      await Swal.fire('خطأ!', message === 'Failed to create mission' ? 'حدث خطأ أثناء حفظ المهمة' : message, 'error');
     } finally {
       setLoading(false);
     }
@@ -1076,13 +1127,15 @@ export const MissionsPage = () => {
                 <input
                   type="text"
                   placeholder="مثال: الجزائر العاصمة، وهران، قسنطينة"
+                  value={locationsInput}
                   className="w-full bg-obat-gray border border-transparent rounded-xl p-3 text-sm focus:ring-1 focus:ring-obat-blue focus:bg-white outline-none transition-all"
-                  onBlur={(e) =>
+                  onChange={(e) => {
+                    setLocationsInput(e.target.value);
                     setMissionData((prev) => ({
                       ...prev,
                       locations: e.target.value.split("،").map((l) => l.trim()).filter(Boolean),
-                    }))
-                  }
+                    }));
+                  }}
                 />
               </div>
 
